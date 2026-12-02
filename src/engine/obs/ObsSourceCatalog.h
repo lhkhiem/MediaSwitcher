@@ -31,6 +31,7 @@ class ObsSourceCatalog final {
 public:
     uint64_t add(const std::filesystem::path& path);
     uint64_t addRtsp(std::string endpoint, std::string displayName);
+    bool updateRtsp(uint64_t id, std::string endpoint, std::string displayName);
     uint64_t addSystemBlank(std::string displayName);
     bool relinkLocalFile(uint64_t id, const std::filesystem::path& path);
     bool remove(uint64_t id);

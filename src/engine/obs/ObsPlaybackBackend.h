@@ -48,6 +48,7 @@ public:
     bool supportsTransport() const { return m_supportsTransport; }
     bool supportsAudio() const { return m_supportsAudio; }
     bool isLiveInput() const { return m_liveInput; }
+    bool hasVideoFrame() const;
     const std::filesystem::path& mediaPath() const { return m_path; }
     void setLooping(bool enabled);
     bool isLooping() const { return m_looping; }

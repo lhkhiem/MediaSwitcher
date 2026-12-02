@@ -34,6 +34,7 @@ extern "C" {
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QCloseEvent>
 #include <QCheckBox>
 #include <QColor>
@@ -789,6 +790,12 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
             QAction* addAction = menu.addAction(localized("Thêm vào Danh sách (Playlist)", "Add to Playlist"));
             connect(addAction, &QAction::triggered, this, &ObsDualMediaTestWindow::addSelectedCatalogSourceToPlaylist);
         }
+        if (source->type == ObsCatalogSourceType::RtspCamera) {
+            QAction* retryAction = menu.addAction(localized("Kết nối lại camera RTSP", "Reconnect RTSP Camera"));
+            connect(retryAction, &QAction::triggered, this, [this, sourceId] { retryCatalogSource(sourceId); });
+            QAction* editAction = menu.addAction(localized("Chỉnh sửa camera RTSP...", "Edit RTSP Camera..."));
+            connect(editAction, &QAction::triggered, this, [this, sourceId] { editRtspSource(sourceId); });
+        }
         if (!source->systemSource) {
             menu.addSeparator();
             QAction* removeAction = menu.addAction(localized("Xoá nguồn này", "Remove Source"));
@@ -871,6 +878,16 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
         updatePanel(m_preview, QStringLiteral("PVW"));
         if (m_layoutMode == LayoutMode::Triple) {
             commitPendingZoneSwaps();
+            for (const auto& zone : m_tripleZones) {
+                if (zone.sourceId != 0 && zone.activeBackend && zone.activeBackend->isOpen() &&
+                    zone.activeBackend->isLiveInput() && zone.activeBackend->hasVideoFrame() &&
+                    !m_sourceThumbnails.contains(zone.sourceId)) {
+                    const QImage frame = captureBackendStill(*zone.activeBackend);
+                    if (!frame.isNull()) {
+                        showSourceThumbnail(zone.sourceId, frame, {zone.sourceId, 0, 0, false, true}, true);
+                    }
+                }
+            }
             updateTripleZonesUi();
             const bool autoAdvance = m_playlist->isAutoNext() || m_playlist->isLooping();
             if (m_playlistMode && !m_playlist->empty() && autoAdvance &&
@@ -1157,6 +1174,61 @@ bool ObsDualMediaTestWindow::runCueOnlySmokeTest(const std::filesystem::path& me
         fadePreservedRuntime && fadeFrozenFrameMatchesClock && cachedRuntimeRestoredWithoutSeek &&
         pausedSeekRenderedWithoutAutoplay && replayAfterEndedWithoutRestage &&
         balancedMonitorLayout;
+}
+
+bool ObsDualMediaTestWindow::runRtspSmokeTest() {
+    if (!m_sourceCatalog || !m_preview.backend || !m_program.backend) return false;
+
+    setLayoutMode(LayoutMode::Single);
+    QApplication::processEvents();
+
+    const uint64_t rtspId = m_sourceCatalog->addRtsp("rtsp://127.0.0.1:8554/smoke-test", "RTSP Smoke");
+    const auto source = m_sourceCatalog->find(rtspId);
+    if (!source) return false;
+
+    stagePreviewSource(*source);
+    QApplication::processEvents();
+    const bool previewLiveOk = m_previewSourceId == rtspId &&
+        m_preview.backend && m_preview.backend->isOpen() &&
+        m_preview.backend->isLiveInput() &&
+        m_previewTransportStarted &&
+        m_preview.videoStack && m_preview.videoStack->currentWidget() == m_preview.videoSurface &&
+        m_preview.thumbnailCaptureEnabled.load() &&
+        m_preview.thumbnailCaptureContinuous.load();
+
+    obs_source_t* singleNative = m_preview.backend ? m_preview.backend->nativeSource() : nullptr;
+    const bool singlePromoted = singleNative && promotePreviewToProgram("CUT") &&
+        m_programSourceId == rtspId &&
+        m_program.backend && m_program.backend->isOpen() &&
+        m_program.backend->nativeSource() == singleNative &&
+        m_program.backend->isAudioOutputEnabled();
+
+    setLayoutMode(LayoutMode::Triple);
+    QApplication::processEvents();
+
+    const auto tripleSource = m_sourceCatalog->find(rtspId);
+    if (!tripleSource) return false;
+    stagePreviewSource(*tripleSource);
+    QApplication::processEvents();
+    obs_source_t* triplePreviewNative = m_preview.backend ? m_preview.backend->nativeSource() : nullptr;
+    const bool triplePromoted = triplePreviewNative && promotePreviewToZone(1, "CUT") &&
+        m_tripleZones[1].sourceId == rtspId &&
+        m_tripleZones[1].activeBackend && m_tripleZones[1].activeBackend->isOpen() &&
+        m_tripleZones[1].activeBackend->nativeSource() == triplePreviewNative &&
+        m_tripleZones[1].pendingBackend == nullptr;
+
+    const bool updated = m_sourceCatalog->updateRtsp(rtspId, "rtsps://127.0.0.1:8555/smoke-test-2", "RTSP Smoke Updated");
+    retryCatalogSource(rtspId);
+    QApplication::processEvents();
+    const bool retriedInTriple = updated &&
+        m_tripleZones[1].sourceId == rtspId &&
+        m_tripleZones[1].activeBackend && m_tripleZones[1].activeBackend->isOpen() &&
+        m_tripleZones[1].activeBackend->nativeSource() != triplePreviewNative &&
+        m_tripleZones[1].activeBackend->mediaPath() == std::filesystem::path("rtsps://127.0.0.1:8555/smoke-test-2");
+
+    LOG_INFO("OBS RTSP smoke: previewLive={} singlePromoted={} triplePromoted={} retriedInTriple={}.",
+             previewLiveOk, singlePromoted, triplePromoted, retriedInTriple);
+    return previewLiveOk && singlePromoted && triplePromoted && retriedInTriple;
 }
 
 QString ObsDualMediaTestWindow::localized(const char* vietnamese, const char* english) const {
@@ -1497,7 +1569,7 @@ void ObsDualMediaTestWindow::captureSourceThumbnail(Panel& panel) {
     constexpr uint32_t captureEveryFrames = 1;
 
     if (!panel.owner || !panel.thumbnailCaptureEnabled.load() || panel.thumbnailUpdatePending.load() ||
-        !panel.backend || !panel.backend->isOpen()) return;
+        !panel.backend || !panel.backend->isOpen() || !panel.backend->hasVideoFrame()) return;
     if ((panel.thumbnailFrameCounter.fetch_add(1) + 1U) % captureEveryFrames != 0) return;
 
     if (!panel.thumbnailTexrender) {
@@ -2114,7 +2186,10 @@ void ObsDualMediaTestWindow::updatePanel(Panel& panel, const QString& role) {
     panel.seekSlider->setEnabled(supportsTransport && duration > 0);
     panel.playPauseButton->setEnabled(supportsTransport);
     panel.loopButton->setEnabled(supportsTransport);
-    panel.resetButton->setEnabled(supportsTransport);
+    panel.resetButton->setEnabled(supportsTransport || panel.backend->isLiveInput());
+    panel.resetButton->setToolTip(panel.backend->isLiveInput()
+        ? localized("Kết nối lại camera RTSP", "Reconnect RTSP camera")
+        : localized("Đặt lại về đầu", "Reset to start"));
     panel.seekBackButton->setEnabled(supportsTransport);
     panel.seekForwardButton->setEnabled(supportsTransport);
     panel.volumeSlider->setEnabled(supportsAudio);
@@ -2131,10 +2206,12 @@ void ObsDualMediaTestWindow::updatePanel(Panel& panel, const QString& role) {
     panel.loopButton->style()->polish(panel.loopButton);
     panel.loopButton->setToolTip(looping
         ? localized("Tắt lặp lại", "Disable loop") : localized("Bật lặp lại", "Enable loop"));
-    const bool sourceError = playbackState == ObsPlaybackState::Error;
-    const bool sourceConnecting = panel.backend->isLiveInput() &&
+    const bool sourceError = playbackState == ObsPlaybackState::Error ||
+        (panel.backend->isLiveInput() &&
+         (playbackState == ObsPlaybackState::Ended || playbackState == ObsPlaybackState::Stopped));
+    const bool sourceConnecting = panel.backend->isLiveInput() && !sourceError &&
         (playbackState == ObsPlaybackState::Opening || playbackState == ObsPlaybackState::Buffering ||
-         playbackState == ObsPlaybackState::None);
+         playbackState == ObsPlaybackState::None || !panel.backend->hasVideoFrame());
     panel.timeLabel->setText(sourceError ? localized("MẤT KẾT NỐI", "OFFLINE")
         : (sourceConnecting ? localized("ĐANG KẾT NỐI", "CONNECTING")
         : (panel.backend->isLiveInput() ? QStringLiteral("LIVE")
@@ -2299,15 +2376,46 @@ void ObsDualMediaTestWindow::showAboutDialog() {
     updateCopyrightDisplay();
 }
 
+bool ObsDualMediaTestWindow::isSourceLiveOnOutput(uint64_t sourceId) const {
+    if (sourceId == 0) return false;
+    if (m_layoutMode == LayoutMode::Single) {
+        return sourceId == m_programSourceId && m_program.backend && m_program.backend->isOpen();
+    }
+    for (const auto& zone : m_tripleZones) {
+        if ((zone.sourceId == sourceId && zone.activeBackend && zone.activeBackend->isOpen()) ||
+            (zone.pendingSourceId == sourceId && zone.pendingBackend && zone.pendingBackend->isOpen())) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void ObsDualMediaTestWindow::stagePreviewSource(const ObsCatalogSource& source) {
     // A live PGM click gets a full-resolution frame and its adjacent playhead
     // before staging. Other inputs use their last frame/playhead pair.
-    if (source.id == m_programSourceId && m_program.backend && m_program.backend->isOpen()) {
+    if (m_layoutMode == LayoutMode::Single &&
+        source.id == m_programSourceId && m_program.backend && m_program.backend->isOpen()) {
         const QImage frame = captureBackendStill(*m_program.backend);
         const PlaybackSnapshot snapshot = captureProgramSnapshot();
         if (!frame.isNull() && snapshot.valid) showSourceThumbnail(source.id, frame, snapshot, true);
         stagePreviewSnapshot(snapshot.valid ? snapshot : previewSnapshotForSource(source));
         return;
+    }
+    if (m_layoutMode == LayoutMode::Triple) {
+        for (const auto& zone : m_tripleZones) {
+            if (zone.sourceId == source.id && zone.activeBackend && zone.activeBackend->isOpen()) {
+                const QImage frame = captureBackendStill(*zone.activeBackend);
+                PlaybackSnapshot snapshot;
+                snapshot.sourceId = source.id;
+                snapshot.positionMs = zone.activeBackend->positionMs();
+                snapshot.durationMs = zone.activeBackend->durationMs();
+                snapshot.looping = zone.activeBackend->isLooping();
+                snapshot.valid = isCatalogSourceAvailable(source.id);
+                if (!frame.isNull() && snapshot.valid) showSourceThumbnail(source.id, frame, snapshot, true);
+                stagePreviewSnapshot(snapshot.valid ? snapshot : previewSnapshotForSource(source));
+                return;
+            }
+        }
     }
     stagePreviewSnapshot(previewSnapshotForSource(source));
 }
@@ -2331,8 +2439,10 @@ void ObsDualMediaTestWindow::stagePreviewSnapshot(const PlaybackSnapshot& snapsh
     // rather than the internal preroll clock, remains the operator truth.
     m_preview.backend->close();
     bool restoredRuntime = false;
-    if (const auto cached = m_pausedSourceRuntimes.find(source->id);
-        cached != m_pausedSourceRuntimes.end() && cached->second && cached->second->isOpen()) {
+    if (source->type == ObsCatalogSourceType::RtspCamera) {
+        m_pausedSourceRuntimes.erase(source->id);
+    } else if (const auto cached = m_pausedSourceRuntimes.find(source->id);
+               cached != m_pausedSourceRuntimes.end() && cached->second && cached->second->isOpen()) {
         m_preview.backend = std::move(cached->second);
         m_pausedSourceRuntimes.erase(cached);
         restoredRuntime = true;
@@ -2407,12 +2517,17 @@ void ObsDualMediaTestWindow::stagePreviewSnapshot(const PlaybackSnapshot& snapsh
         preloaded = true;
         LOG_INFO("OBS app: Restored paused runtime for PVW source #{} at {} ms without seeking.",
                  source->id, snapshot.positionMs);
+    } else if (source->type == ObsCatalogSourceType::RtspCamera && isSourceLiveOnOutput(source->id)) {
+        if (m_preview.videoStack) m_preview.videoStack->setCurrentWidget(m_preview.stagedFrameLabel);
+        LOG_INFO("OBS app: RTSP source #{} is already live on output; showing captured frame on PVW without duplicate connection.",
+                 source->id);
     } else {
         preloaded = openStagedPreview(false);
     }
     refreshCatalogUi();
-    LOG_INFO("OBS app: {} source #{} staged on PVW at {} ms; preloadPaused={} autoPlay=false.",
-             obsCatalogSourceTypeName(source->type), source->id, snapshot.positionMs, preloaded);
+    LOG_INFO("OBS app: {} source #{} staged on PVW at {} ms; preloadPaused={} autoPlay={}.",
+             obsCatalogSourceTypeName(source->type), source->id, snapshot.positionMs, preloaded,
+             m_previewTransportStarted);
 }
 
 void ObsDualMediaTestWindow::updateStagedPreviewFrame() {
@@ -2432,6 +2547,8 @@ void ObsDualMediaTestWindow::updateStagedPreviewFrame() {
         if (source->type == ObsCatalogSourceType::ColorBlank) {
             poster = QPixmap(320, 180);
             poster.fill(Qt::black);
+        } else if (source->type == ObsCatalogSourceType::RtspCamera) {
+            poster = style()->standardIcon(QStyle::SP_ComputerIcon).pixmap(128, 128);
         } else {
             const QFileInfo info(QString::fromStdWString(source->path.wstring()));
             poster = QFileIconProvider().icon(info).pixmap(128, 128);
@@ -2449,7 +2566,7 @@ void ObsDualMediaTestWindow::updateStagedPreviewFrame() {
     }
     m_preview.stagedFrameLabel->setPixmap(canvas);
     m_preview.stagedFrameLabel->setText({});
-    if (m_preview.videoStack &&
+    if (m_preview.videoStack && !m_previewTransportStarted &&
         ((!m_preview.backend || !m_preview.backend->isOpen()) ||
          m_preview.videoStack->currentWidget() == m_preview.stagedFrameLabel)) {
         m_preview.videoStack->setCurrentWidget(m_preview.stagedFrameLabel);
@@ -2461,36 +2578,40 @@ bool ObsDualMediaTestWindow::openStagedPreview(bool play) {
     const auto source = m_sourceCatalog->find(m_stagedPreviewSnapshot.sourceId);
     if (!source) return false;
 
+    const bool isLive = source->type == ObsCatalogSourceType::RtspCamera;
+    const bool activePreview = play || isLive;
     m_preview.backend->setAudioOutputEnabled(false);
     m_preview.backend->setVolume(m_preview.audioMuted ? 0.0f : m_preview.volume);
     m_preview.backend->setLooping(m_stagedPreviewSnapshot.looping);
-    if (!m_preview.backend->open(*source, !play)) return false;
+    if (!m_preview.backend->open(*source, !activePreview)) return false;
     if (m_preview.backend->supportsTransport()) {
         m_preview.backend->seekMs(m_stagedPreviewSnapshot.positionMs);
     }
-    if (play && m_preview.backend->supportsTransport()) m_preview.backend->play();
+    if (activePreview && m_preview.backend->supportsTransport()) m_preview.backend->play();
     const bool captureVisual = source->type == ObsCatalogSourceType::VideoFile ||
-        source->type == ObsCatalogSourceType::ImageFile || source->type == ObsCatalogSourceType::RtspCamera;
-    const bool captureContinuous = play && (source->type == ObsCatalogSourceType::VideoFile ||
-        source->type == ObsCatalogSourceType::RtspCamera);
+        source->type == ObsCatalogSourceType::ImageFile || isLive;
+    const bool captureContinuous = activePreview && (source->type == ObsCatalogSourceType::VideoFile || isLive);
     m_preview.thumbnailGeneration.fetch_add(1);
     m_preview.thumbnailSourceId.store(source->id);
     m_preview.thumbnailCaptureContinuous.store(captureContinuous);
     // A cue-only preload remains covered by its high-resolution poster. Do not
     // let the 320x180 live tap overwrite that poster before explicit Play.
-    m_preview.thumbnailCaptureEnabled.store(play && captureVisual);
+    m_preview.thumbnailCaptureEnabled.store(activePreview && captureVisual);
     m_preview.thumbnailUpdatePending.store(false);
     m_preview.thumbnailFrameCounter = 0;
     m_preview.thumbnailStagedFrameCount = 0;
-    m_previewTransportStarted = play;
-    if (play) m_previewRuntimeMatchesStagedFrame = false;
+    m_previewTransportStarted = activePreview;
+    if (activePreview) m_previewRuntimeMatchesStagedFrame = false;
     initializeDisplay(m_preview);
     resizeDisplay(m_preview);
-    if (!play && m_preview.backend->supportsTransport()) {
+    if (activePreview) {
+        if (m_preview.videoStack) m_preview.videoStack->setCurrentWidget(m_preview.videoSurface);
+    } else if (m_preview.backend->supportsTransport()) {
         if (m_preview.videoStack) m_preview.videoStack->setCurrentWidget(m_preview.stagedFrameLabel);
     }
     LOG_INFO("OBS app: PVW {} opened source #{} at {} ms.",
-             play ? "Play" : "paused preload", source->id, m_stagedPreviewSnapshot.positionMs);
+             activePreview ? (isLive ? "live" : "Play") : "paused preload",
+             source->id, m_stagedPreviewSnapshot.positionMs);
     return true;
 }
 
@@ -2749,7 +2870,11 @@ void ObsDualMediaTestWindow::resetPanel(Panel& panel) {
         requestStagedPreviewSeek(0);
         return;
     }
-    if (panel.backend) panel.backend->seekMs(0);
+    if (panel.backend && panel.backend->isLiveInput()) {
+        panel.backend->restart();
+        return;
+    }
+    if (panel.backend && panel.backend->supportsTransport()) panel.backend->seekMs(0);
 }
 
 bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
@@ -2817,18 +2942,20 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
             m_preview.backend->setVolume(m_preview.audioMuted ? 0.0f : m_preview.volume);
             m_previewSourceId = outgoing.sourceId;
             // PVW is a frozen representation of the old PGM at the CUT
-            // boundary. Keep its exact decoder paused behind the still so
-            // timestamp, pixels and the next Play all refer to one moment.
-            m_previewTransportStarted = false;
-            m_previewRuntimeMatchesStagedFrame = true;
+            // boundary, except for live RTSP cameras which remain live on PVW.
+            const auto outgoingCatalogSource = m_sourceCatalog ? m_sourceCatalog->find(outgoing.sourceId) : std::nullopt;
+            const bool outgoingIsLive = outgoingCatalogSource &&
+                outgoingCatalogSource->type == ObsCatalogSourceType::RtspCamera;
+            m_previewTransportStarted = outgoingIsLive;
+            m_previewRuntimeMatchesStagedFrame = !outgoingIsLive;
             m_stagedPreviewSnapshot = outgoing;
             m_stagedPreviewFrame = QPixmap::fromImage(outgoingFrame);
             m_stagedPreviewFrameSourceId = outgoing.sourceId;
-            if (const auto source = m_sourceCatalog->find(outgoing.sourceId)) {
+            if (outgoingCatalogSource) {
                 m_preview.thumbnailGeneration.fetch_add(1);
                 m_preview.thumbnailSourceId.store(outgoing.sourceId);
-                m_preview.thumbnailCaptureEnabled.store(false);
-                m_preview.thumbnailCaptureContinuous.store(false);
+                m_preview.thumbnailCaptureEnabled.store(outgoingIsLive);
+                m_preview.thumbnailCaptureContinuous.store(outgoingIsLive);
                 m_preview.thumbnailUpdatePending.store(false);
                 m_preview.thumbnailFrameCounter = 0;
                 m_preview.thumbnailStagedFrameCount = 0;
@@ -2837,7 +2964,11 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
             else initializeDisplay(m_preview);
             if (m_program.display) obs_display_add_draw_callback(m_program.display, draw, &m_program);
             else initializeDisplay(m_program);
-            updateStagedPreviewFrame();
+            if (outgoingIsLive && m_preview.videoStack) {
+                m_preview.videoStack->setCurrentWidget(m_preview.videoSurface);
+            } else {
+                updateStagedPreviewFrame();
+            }
             // Publish the exact paused PVW frame to PGM first, then advance its
             // clock. Starting playback while both draw callbacks were detached
             // let the decoder move ahead before the switch became visible.
@@ -2866,7 +2997,11 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
                 }
                 m_program.backend->resetRenderSource();
                 m_program.backend->setAudioOutputEnabled(false);
-                m_pausedSourceRuntimes[outgoing.sourceId] = std::move(m_program.backend);
+                if (m_program.backend->supportsTransport()) {
+                    m_pausedSourceRuntimes[outgoing.sourceId] = std::move(m_program.backend);
+                } else {
+                    m_program.backend->close();
+                }
             } else {
                 m_program.backend->setAudioOutputEnabled(false);
                 m_program.backend->close();
@@ -3082,22 +3217,28 @@ void ObsDualMediaTestWindow::finishFadeIfComplete() {
                 m_preview.backend->setAudioOutputEnabled(false);
                 m_preview.backend->setRenderMode(ObsRenderMode::AspectFit);
                 m_preview.backend->setVolume(m_preview.audioMuted ? 0.0f : m_preview.volume);
+                const auto frozenSource = m_sourceCatalog ? m_sourceCatalog->find(frozen.sourceId) : std::nullopt;
+                const bool frozenIsLive = frozenSource && frozenSource->type == ObsCatalogSourceType::RtspCamera;
                 m_previewSourceId = frozen.sourceId;
-                m_previewTransportStarted = false;
-                m_previewRuntimeMatchesStagedFrame = true;
+                m_previewTransportStarted = frozenIsLive;
+                m_previewRuntimeMatchesStagedFrame = !frozenIsLive;
                 m_stagedPreviewSnapshot = frozen;
                 m_stagedPreviewFrame = QPixmap::fromImage(frozenFrame);
                 m_stagedPreviewFrameSourceId = frozen.sourceId;
                 m_preview.thumbnailGeneration.fetch_add(1);
                 m_preview.thumbnailSourceId.store(frozen.sourceId);
-                m_preview.thumbnailCaptureEnabled.store(false);
-                m_preview.thumbnailCaptureContinuous.store(false);
+                m_preview.thumbnailCaptureEnabled.store(frozenIsLive);
+                m_preview.thumbnailCaptureContinuous.store(frozenIsLive);
                 m_preview.thumbnailUpdatePending.store(false);
                 m_preview.thumbnailFrameCounter = 0;
                 m_preview.thumbnailStagedFrameCount = 0;
                 initializeDisplay(m_preview);
                 resizeDisplay(m_preview);
-                updateStagedPreviewFrame();
+                if (frozenIsLive && m_preview.videoStack) {
+                    m_preview.videoStack->setCurrentWidget(m_preview.videoSurface);
+                } else {
+                    updateStagedPreviewFrame();
+                }
                 refreshCatalogUi();
             } else {
                 m_program.fadeOutgoing->close();
@@ -3186,7 +3327,9 @@ void ObsDualMediaTestWindow::addRtspSource() {
     if (!accepted || endpoint.isEmpty()) return;
 
     const QUrl url(endpoint);
-    if (!url.isValid() || url.scheme().compare(QStringLiteral("rtsp"), Qt::CaseInsensitive) != 0 || url.host().isEmpty()) {
+    const bool validScheme = url.scheme().compare(QStringLiteral("rtsp"), Qt::CaseInsensitive) == 0 ||
+        url.scheme().compare(QStringLiteral("rtsps"), Qt::CaseInsensitive) == 0;
+    if (!url.isValid() || !validScheme || url.host().isEmpty()) {
         QMessageBox::warning(this, localized("URL RTSP không hợp lệ", "Invalid RTSP URL"),
                              localized("Hãy nhập URL RTSP đầy đủ, ví dụ rtsp://camera-host:554/stream.",
                                        "Enter a complete RTSP URL, for example rtsp://camera-host:554/stream."));
@@ -3203,6 +3346,50 @@ void ObsDualMediaTestWindow::addRtspSource() {
     refreshCatalogUi();
     if (const auto source = m_sourceCatalog->find(id)) stagePreviewSource(*source);
     saveWorkspace();
+}
+
+void ObsDualMediaTestWindow::editRtspSource(uint64_t sourceId) {
+    if (m_fadeActive || !m_sourceCatalog) return;
+    const auto source = m_sourceCatalog->find(sourceId);
+    if (!source || source->systemSource || source->type != ObsCatalogSourceType::RtspCamera) return;
+
+    bool accepted = false;
+    const QString currentEndpoint = QString::fromUtf8(source->endpoint.c_str());
+    const QString endpoint = QInputDialog::getText(
+        this, localized("Chỉnh sửa camera RTSP", "Edit RTSP camera"), QStringLiteral("RTSP URL:"),
+        QLineEdit::Normal, currentEndpoint, &accepted).trimmed();
+    if (!accepted || endpoint.isEmpty()) return;
+
+    const QUrl url(endpoint);
+    const bool validScheme = url.scheme().compare(QStringLiteral("rtsp"), Qt::CaseInsensitive) == 0 ||
+        url.scheme().compare(QStringLiteral("rtsps"), Qt::CaseInsensitive) == 0;
+    if (!url.isValid() || !validScheme || url.host().isEmpty()) {
+        QMessageBox::warning(this, localized("URL RTSP không hợp lệ", "Invalid RTSP URL"),
+                             localized("Hãy nhập URL RTSP đầy đủ, ví dụ rtsp://camera-host:554/stream.",
+                                       "Enter a complete RTSP URL, for example rtsp://camera-host:554/stream."));
+        return;
+    }
+    const QString currentName = QString::fromUtf8(source->displayName.c_str());
+    const QString suggestedName = url.host() + (url.port() > 0 ? QStringLiteral(":%1").arg(url.port()) : QString{});
+    const QString displayName = QInputDialog::getText(
+        this, localized("Đặt tên camera RTSP", "Name RTSP camera"),
+        localized("Tên nguồn:", "Input name:"),
+        QLineEdit::Normal, currentName.isEmpty() ? suggestedName : currentName, &accepted).trimmed();
+    if (!accepted) return;
+
+    if (!m_sourceCatalog->updateRtsp(sourceId, endpoint.toUtf8().toStdString(),
+                                     (displayName.isEmpty() ? suggestedName : displayName).toUtf8().toStdString())) {
+        return;
+    }
+    m_sourceThumbnails.erase(sourceId);
+    m_sourcePosters.erase(sourceId);
+    m_sourceTimelineFrames.erase(sourceId);
+    m_sourceThumbnailSnapshots.erase(sourceId);
+    m_sourceTimelineFrameSnapshots.erase(sourceId);
+    m_sourcesWithTimelineThumbnail.erase(sourceId);
+    saveWorkspace();
+    LOG_INFO("OBS source catalog: updated RTSP source #{} endpoint='{}'.", sourceId, endpoint.toUtf8().constData());
+    retryCatalogSource(sourceId);
 }
 
 void ObsDualMediaTestWindow::removeCatalogSource() {
@@ -3240,27 +3427,67 @@ void ObsDualMediaTestWindow::retryCatalogSource(uint64_t sourceId) {
         LOG_INFO("OBS source catalog: source #{} relinked to '{}'.", sourceId, replacement.toUtf8().constData());
     }
 
-    if (sourceId == m_programSourceId && m_program.backend) {
-        const PlaybackSnapshot snapshot = captureProgramSnapshot();
-        m_program.backend->close();
-        m_program.backend->setAudioOutputEnabled(true);
-        m_program.backend->setVolume(m_program.audioMuted ? 0.0f : m_program.volume);
-        m_program.backend->setLooping(snapshot.looping);
-        if (!m_program.backend->open(*source)) {
-            QMessageBox::warning(this, localized("Không thể mở lại nguồn", "Retry failed"),
-                                 localized("Nguồn chưa thể kết nối hoặc mở lại. Hãy kiểm tra file, mạng và RTSP URL.",
-                                           "The source could not be reopened. Check the file, network and RTSP URL."));
-            refreshCatalogUi();
-            return;
+    m_pausedSourceRuntimes.erase(sourceId);
+
+    if (m_layoutMode == LayoutMode::Triple) {
+        bool activeInAnyZone = false;
+        for (int z = 0; z < 3; ++z) {
+            auto& zone = m_tripleZones[static_cast<size_t>(z)];
+            if (zone.sourceId == sourceId || zone.pendingSourceId == sourceId) {
+                activeInAnyZone = true;
+                auto reopened = std::make_unique<ObsPlaybackBackend>(m_context);
+                reopened->setRenderMode(zone.renderMode);
+                reopened->setVolume((m_program.audioMuted || zone.audioMuted) ? 0.0f : m_program.volume);
+                reopened->setAudioOutputEnabled(!zone.audioMuted);
+                reopened->setLooping(zone.looping);
+                if (reopened->open(*source, false)) {
+                    if (reopened->supportsTransport()) reopened->play();
+                    std::unique_ptr<ObsPlaybackBackend> oldActive;
+                    std::unique_ptr<ObsPlaybackBackend> oldPending;
+                    {
+                        std::lock_guard<std::mutex> lock(m_tripleRenderMutex);
+                        oldActive = std::move(zone.activeBackend);
+                        oldPending = std::move(zone.pendingBackend);
+                        zone.activeBackend = std::move(reopened);
+                        zone.sourceId = sourceId;
+                        zone.pendingSourceId = 0;
+                        zone.pendingSwapPreview = false;
+                    }
+                    if (oldActive) oldActive->close();
+                    if (oldPending) oldPending->close();
+                } else {
+                    LOG_WARN("OBS source catalog: failed to reopen source #{} for Zone #{}.", sourceId, z + 1);
+                }
+            }
         }
-        if (obsCatalogSourceHasTimeline(source->type) && snapshot.positionMs > 0) {
-            m_program.backend->seekMs(snapshot.positionMs);
+        updateTripleZonesUi();
+        if (sourceId == m_previewSourceId || !activeInAnyZone) {
+            stagePreviewSource(*source);
         }
-        m_program.backend->play();
-        initializeDisplay(m_program);
-        resizeDisplay(m_program);
     } else {
-        stagePreviewSource(*source);
+        if (sourceId == m_programSourceId && m_program.backend) {
+            const PlaybackSnapshot snapshot = captureProgramSnapshot();
+            m_program.backend->close();
+            m_program.backend->setAudioOutputEnabled(true);
+            m_program.backend->setVolume(m_program.audioMuted ? 0.0f : m_program.volume);
+            m_program.backend->setLooping(snapshot.looping);
+            if (!m_program.backend->open(*source)) {
+                QMessageBox::warning(this, localized("Không thể mở lại nguồn", "Retry failed"),
+                                     localized("Nguồn chưa thể kết nối hoặc mở lại. Hãy kiểm tra file, mạng và RTSP URL.",
+                                               "The source could not be reopened. Check the file, network and RTSP URL."));
+                refreshCatalogUi();
+                return;
+            }
+            if (obsCatalogSourceHasTimeline(source->type) && snapshot.positionMs > 0) {
+                m_program.backend->seekMs(snapshot.positionMs);
+            }
+            if (m_program.backend->supportsTransport()) m_program.backend->play();
+            initializeDisplay(m_program);
+            resizeDisplay(m_program);
+        }
+        if (sourceId == m_previewSourceId || sourceId != m_programSourceId) {
+            stagePreviewSource(*source);
+        }
     }
 
     if (source->type != ObsCatalogSourceType::RtspCamera) {
@@ -4055,8 +4282,9 @@ uint64_t ObsDualMediaTestWindow::appendWorkspaceState(const WorkspaceState& stat
         uint64_t restoredId = 0;
         if (savedSource.type == ObsCatalogSourceType::RtspCamera) {
             const QUrl endpoint(QString::fromUtf8(savedSource.endpoint.c_str()));
-            if (endpoint.isValid() && endpoint.scheme().compare(QStringLiteral("rtsp"), Qt::CaseInsensitive) == 0 &&
-                !endpoint.host().isEmpty()) {
+            const bool validScheme = endpoint.scheme().compare(QStringLiteral("rtsp"), Qt::CaseInsensitive) == 0 ||
+                endpoint.scheme().compare(QStringLiteral("rtsps"), Qt::CaseInsensitive) == 0;
+            if (endpoint.isValid() && validScheme && !endpoint.host().isEmpty()) {
                 restoredId = m_sourceCatalog->addRtsp(savedSource.endpoint, savedSource.displayName);
             }
         } else if (savedSource.type != ObsCatalogSourceType::ColorBlank && !savedSource.path.empty()) {
@@ -5171,6 +5399,7 @@ void ObsDualMediaTestWindow::setLayoutMode(LayoutMode mode) {
         if (m_program.backend && m_program.backend->isOpen()) {
             m_program.backend->setAudioOutputEnabled(false);
             if (m_program.backend->supportsTransport()) m_program.backend->pause();
+            else if (m_program.backend->isLiveInput()) m_program.backend->close();
         }
         m_pausedSourceRuntimes.clear();
 
@@ -5314,7 +5543,9 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
         const uint32_t sw = src ? std::max(obs_source_get_width(src), obs_source_get_base_width(src)) : 0;
         const uint32_t sh = src ? std::max(obs_source_get_height(src), obs_source_get_base_height(src)) : 0;
         const bool frameReady = sw > 0 && sh > 0;
-        if (frameReady || source->type == ObsCatalogSourceType::AudioFile || source->type == ObsCatalogSourceType::ColorBlank) {
+        if (frameReady || source->type == ObsCatalogSourceType::AudioFile ||
+            source->type == ObsCatalogSourceType::ColorBlank ||
+            source->type == ObsCatalogSourceType::RtspCamera) {
             destroyDisplay(m_preview);
             auto incomingRuntime = std::move(m_preview.backend);
             m_preview.backend = std::make_unique<ObsPlaybackBackend>(m_context);
@@ -5369,16 +5600,37 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
                 }
             }
 
-            if (shouldSwap && outSnap.valid) {
+            if (shouldSwap) {
                 if (outgoingRuntime && outgoingRuntime->isOpen()) {
-                    m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                    if (outgoingRuntime->supportsTransport()) {
+                        m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                    } else {
+                        outgoingRuntime->close();
+                    }
                 }
-                stagePreviewSnapshot(outSnap);
-                LOG_INFO("OBS 3-zone: CUT swapped Zone #{} (was source #{}) with PVW (now source #{}, {} ms).",
-                         zoneIndex + 1, incoming.sourceId, outSnap.sourceId, outSnap.positionMs);
+                if (!outSnap.valid && m_sourceCatalog) {
+                    for (const auto& candidate : m_sourceCatalog->sources()) {
+                        if (candidate.systemSource && candidate.type == ObsCatalogSourceType::ColorBlank) {
+                            outSnap.sourceId = candidate.id;
+                            outSnap.valid = true;
+                            break;
+                        }
+                    }
+                }
+                if (outSnap.valid) {
+                    stagePreviewSnapshot(outSnap);
+                    LOG_INFO("OBS 3-zone: CUT swapped Zone #{} (was source #{}) with PVW (now source #{}, {} ms).",
+                             zoneIndex + 1, incoming.sourceId, outSnap.sourceId, outSnap.positionMs);
+                } else {
+                    clearPreviewSource();
+                }
             } else {
                 if (outgoingRuntime && outgoingRuntime->isOpen()) {
-                    m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                    if (outgoingRuntime->supportsTransport()) {
+                        m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                    } else {
+                        outgoingRuntime->close();
+                    }
                 }
                 stagePreviewSnapshot(incoming);
                 LOG_INFO("OBS 3-zone: {} seamlessly promoted warmed PVW runtime into Zone #{} (source #{}, {} ms); PVW unchanged.",
@@ -5431,19 +5683,23 @@ void ObsDualMediaTestWindow::commitPendingZoneSwaps() {
         const auto catSource = m_sourceCatalog ? m_sourceCatalog->find(zone.pendingSourceId) : std::nullopt;
         const bool isAudioOrBlank = catSource &&
             (catSource->type == ObsCatalogSourceType::AudioFile || catSource->type == ObsCatalogSourceType::ColorBlank);
+        const bool isLiveRtsp = catSource && catSource->type == ObsCatalogSourceType::RtspCamera;
+        const ObsPlaybackState pendingState = zone.pendingBackend->state();
+        const bool failedOrEnded = pendingState == ObsPlaybackState::Error || pendingState == ObsPlaybackState::Ended;
         const uint32_t sw = src ? std::max(obs_source_get_width(src), obs_source_get_base_width(src)) : 0;
         const uint32_t sh = src ? std::max(obs_source_get_height(src), obs_source_get_base_height(src)) : 0;
-        const bool videoReady = sw > 0 && sh > 0 &&
-            zone.pendingBackend->state() != ObsPlaybackState::Opening;
-        if (!isAudioOrBlank && !videoReady) continue;
+        const bool videoReady = sw > 0 && sh > 0 && pendingState != ObsPlaybackState::Opening;
+        if (!isAudioOrBlank && !isLiveRtsp && !failedOrEnded && !videoReady) continue;
 
         std::unique_ptr<ObsPlaybackBackend> outgoingRuntime;
         uint64_t outgoingSourceId = 0;
+        bool outgoingLooping = zone.looping;
         bool shouldSwap = false;
         {
             std::lock_guard<std::mutex> lock(m_tripleRenderMutex);
             outgoingRuntime = std::move(zone.activeBackend);
             outgoingSourceId = zone.sourceId;
+            outgoingLooping = zone.looping;
             zone.activeBackend = std::move(zone.pendingBackend);
             zone.sourceId = zone.pendingSourceId;
             zone.looping = zone.pendingLooping;
@@ -5471,23 +5727,42 @@ void ObsDualMediaTestWindow::commitPendingZoneSwaps() {
             outSnap.sourceId = outgoingSourceId;
             outSnap.positionMs = 0;
             outSnap.durationMs = 0;
-            outSnap.looping = zone.looping;
+            outSnap.looping = outgoingLooping;
             outSnap.valid = true;
             if (const auto it = m_lastProgramSnapshots.find(outgoingSourceId); it != m_lastProgramSnapshots.end()) {
                 outSnap = it->second;
             }
         }
 
-        if (shouldSwap && outSnap.valid) {
+        if (shouldSwap) {
             if (outgoingRuntime && outgoingRuntime->isOpen()) {
-                m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                if (outgoingRuntime->supportsTransport()) {
+                    m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                } else {
+                    outgoingRuntime->close();
+                }
             }
-            stagePreviewSnapshot(outSnap);
-            LOG_INFO("OBS 3-zone: committed CUT swap on Zone #{} (source #{}) into PVW (position={} ms).",
-                     z + 1, outSnap.sourceId, outSnap.positionMs);
+            if (!outSnap.valid && m_sourceCatalog) {
+                for (const auto& candidate : m_sourceCatalog->sources()) {
+                    if (candidate.systemSource && candidate.type == ObsCatalogSourceType::ColorBlank) {
+                        outSnap.sourceId = candidate.id;
+                        outSnap.valid = true;
+                        break;
+                    }
+                }
+            }
+            if (outSnap.valid) {
+                stagePreviewSnapshot(outSnap);
+                LOG_INFO("OBS 3-zone: committed CUT swap on Zone #{} (source #{}) into PVW (position={} ms).",
+                         z + 1, outSnap.sourceId, outSnap.positionMs);
+            }
         } else {
             if (outgoingRuntime && outgoingRuntime->isOpen()) {
-                m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                if (outgoingRuntime->supportsTransport()) {
+                    m_pausedSourceRuntimes[outgoingSourceId] = std::move(outgoingRuntime);
+                } else {
+                    outgoingRuntime->close();
+                }
             }
         }
         refreshCatalogUi();
@@ -5585,6 +5860,12 @@ void ObsDualMediaTestWindow::updateTripleZonesUi() {
         const bool hasBackend = zone.activeBackend && zone.activeBackend->isOpen();
         const ObsPlaybackState st = hasBackend ? zone.activeBackend->state() : ObsPlaybackState::None;
         const bool isPending = zone.pendingBackend && zone.pendingBackend->isOpen();
+        const bool isLive = hasBackend && zone.activeBackend->isLiveInput();
+        const bool liveError = isLive && (st == ObsPlaybackState::Error ||
+            st == ObsPlaybackState::Ended || st == ObsPlaybackState::Stopped);
+        const bool liveConnecting = isLive && !liveError &&
+            (st == ObsPlaybackState::Opening || st == ObsPlaybackState::Buffering ||
+             st == ObsPlaybackState::None || !zone.activeBackend->hasVideoFrame());
 
         if (zone.statusBadge) {
             if (m_blackoutAll.load() || zone.blackout) {
@@ -5595,10 +5876,18 @@ void ObsDualMediaTestWindow::updateTripleZonesUi() {
                 zone.statusBadge->setText(localized("◌ CUE", "◌ CUE"));
                 zone.statusBadge->setStyleSheet(QStringLiteral(
                     "background: #4a3810; color: #ffe28a; border: 1px solid #997520; font-size: 9px; font-weight: bold; border-radius: 2px;"));
-            } else if (st == ObsPlaybackState::Error) {
+            } else if (st == ObsPlaybackState::Error || liveError) {
                 zone.statusBadge->setText(localized("⚠ LỖI", "⚠ ERR"));
                 zone.statusBadge->setStyleSheet(QStringLiteral(
                     "background: #54141e; color: #ffb3be; border: 1px solid #b82335; font-size: 9px; font-weight: bold; border-radius: 2px;"));
+            } else if (liveConnecting) {
+                zone.statusBadge->setText(localized("◌ KẾT NỐI", "◌ CONN"));
+                zone.statusBadge->setStyleSheet(QStringLiteral(
+                    "background: #4a3810; color: #ffd36a; border: 1px solid #997520; font-size: 9px; font-weight: bold; border-radius: 2px;"));
+            } else if (isLive) {
+                zone.statusBadge->setText(QStringLiteral("● LIVE"));
+                zone.statusBadge->setStyleSheet(QStringLiteral(
+                    "background: #114227; color: #4be0ab; border: 1px solid #238555; font-size: 9px; font-weight: bold; border-radius: 2px;"));
             } else if (z == 1 && m_playlistMode) {
                 if (st == ObsPlaybackState::Playing) {
                     zone.statusBadge->setText(QStringLiteral("▶ PL"));
@@ -5652,7 +5941,12 @@ void ObsDualMediaTestWindow::updateTripleZonesUi() {
             zone.playPauseButton->setIcon(style()->standardIcon(
                 st == ObsPlaybackState::Playing ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
         }
-        if (zone.resetButton) zone.resetButton->setEnabled(supportsTrans);
+        if (zone.resetButton) {
+            zone.resetButton->setEnabled(supportsTrans || isLive);
+            zone.resetButton->setToolTip(isLive
+                ? localized("Kết nối lại camera RTSP", "Reconnect RTSP camera")
+                : localized("Tua về đầu clip", "Reset to beginning"));
+        }
         if (zone.loopButton) {
             zone.loopButton->setEnabled(supportsTrans);
             const bool lp = hasBackend ? zone.activeBackend->isLooping() : zone.looping;
@@ -5669,11 +5963,23 @@ void ObsDualMediaTestWindow::updateTripleZonesUi() {
                 zone.timeLabel->setFixedWidth(68);
                 zone.timeLabel->setStyleSheet(QStringLiteral(
                     "color: #7ee3f2; font-family: Consolas, monospace; font-size: 9.5px; font-weight: bold; border: 0; padding: 0 2px;"));
-            } else if (hasBackend && zone.activeBackend->isLiveInput()) {
-                zone.timeLabel->setText(QStringLiteral("📡 LIVE"));
-                zone.timeLabel->setFixedWidth(48);
-                zone.timeLabel->setStyleSheet(QStringLiteral(
-                    "background: #113622; color: #57de98; border: 1px solid #1c613c; border-radius: 2px; font-size: 9px; font-weight: bold; padding: 1px 2px;"));
+            } else if (isLive) {
+                if (liveError) {
+                    zone.timeLabel->setText(QStringLiteral("OFFLINE"));
+                    zone.timeLabel->setFixedWidth(48);
+                    zone.timeLabel->setStyleSheet(QStringLiteral(
+                        "background: #4a131a; color: #ff7a8d; border: 1px solid #8f2333; border-radius: 2px; font-size: 9px; font-weight: bold; padding: 1px 2px;"));
+                } else if (liveConnecting) {
+                    zone.timeLabel->setText(localized("KẾT NỐI", "CONN..."));
+                    zone.timeLabel->setFixedWidth(48);
+                    zone.timeLabel->setStyleSheet(QStringLiteral(
+                        "background: #4a3810; color: #ffd36a; border: 1px solid #997520; border-radius: 2px; font-size: 9px; font-weight: bold; padding: 1px 2px;"));
+                } else {
+                    zone.timeLabel->setText(QStringLiteral("📡 LIVE"));
+                    zone.timeLabel->setFixedWidth(48);
+                    zone.timeLabel->setStyleSheet(QStringLiteral(
+                        "background: #113622; color: #57de98; border: 1px solid #1c613c; border-radius: 2px; font-size: 9px; font-weight: bold; padding: 1px 2px;"));
+                }
             } else {
                 zone.timeLabel->setText(QStringLiteral("🖼 STILL"));
                 zone.timeLabel->setFixedWidth(48);
@@ -5902,8 +6208,12 @@ void ObsDualMediaTestWindow::toggleZoneLoop(int zoneIndex) {
 void ObsDualMediaTestWindow::resetZone(int zoneIndex) {
     if (zoneIndex < 0 || zoneIndex >= 3) return;
     auto& zone = m_tripleZones[static_cast<size_t>(zoneIndex)];
-    if (zone.activeBackend && zone.activeBackend->isOpen() && zone.activeBackend->supportsTransport()) {
-        zone.activeBackend->seekMs(0);
+    if (zone.activeBackend && zone.activeBackend->isOpen()) {
+        if (zone.activeBackend->isLiveInput()) {
+            zone.activeBackend->restart();
+        } else if (zone.activeBackend->supportsTransport()) {
+            zone.activeBackend->seekMs(0);
+        }
     }
     updateTripleZonesUi();
 }

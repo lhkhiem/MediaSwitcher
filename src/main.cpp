@@ -237,6 +237,21 @@ int main(int argc, char* argv[]) {
         return passed ? 0 : 1;
     }
 
+    if (QCoreApplication::arguments().contains(QStringLiteral("--obs-rtsp-smoke-test"))) {
+        LOG_INFO("Startup mode: OBS RTSP workflow smoke test");
+        ObsContext obsContext;
+        if (!obsContext.initialize()) {
+            LOG_ERROR("OBS RTSP smoke test could not initialize OBS.");
+            return -1;
+        }
+        ObsDualMediaTestWindow testWindow(obsContext);
+        testWindow.show();
+        QApplication::processEvents();
+        const bool passed = testWindow.runRtspSmokeTest();
+        LOG_INFO("OBS RTSP workflow smoke: result={}", passed ? "PASS" : "FAIL");
+        return passed ? 0 : 1;
+    }
+
     if (!thumbnailSmokeTestPath.isEmpty()) {
         LOG_INFO("Startup mode: OBS thumbnail smoke test");
         ObsContext obsContext;

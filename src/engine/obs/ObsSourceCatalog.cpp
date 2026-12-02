@@ -49,6 +49,19 @@ uint64_t ObsSourceCatalog::addRtsp(std::string endpoint, std::string displayName
     return replaceFirstBlank(ObsCatalogSourceType::RtspCamera, {}, std::move(endpoint), std::move(displayName));
 }
 
+bool ObsSourceCatalog::updateRtsp(uint64_t id, std::string endpoint, std::string displayName) {
+    if (endpoint.empty()) return false;
+    const auto source = std::find_if(m_sources.begin(), m_sources.end(), [id](const ObsCatalogSource& candidate) {
+        return candidate.id == id;
+    });
+    if (source == m_sources.end() || source->systemSource || source->type != ObsCatalogSourceType::RtspCamera) {
+        return false;
+    }
+    source->endpoint = std::move(endpoint);
+    source->displayName = std::move(displayName);
+    return true;
+}
+
 uint64_t ObsSourceCatalog::replaceFirstBlank(ObsCatalogSourceType type, std::filesystem::path path, std::string endpoint,
                                              std::string displayName) {
     const auto firstBlank = std::find_if(m_sources.begin(), m_sources.end(), [](const ObsCatalogSource& source) {

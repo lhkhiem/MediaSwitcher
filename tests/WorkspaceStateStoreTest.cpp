@@ -145,6 +145,23 @@ int main(int argc, char* argv[]) {
                  "Relink không giữ nguyên source ID hoặc đường dẫn mới.")) return 1;
     QFile::remove(relinkPath);
 
+    const uint64_t rtspId = catalog.addRtsp("rtsp://127.0.0.1:8554/cam1", "Cam 1");
+    const auto rtspAdded = catalog.find(rtspId);
+    if (!require(rtspAdded && rtspAdded->type == ObsCatalogSourceType::RtspCamera &&
+                     rtspAdded->endpoint == "rtsp://127.0.0.1:8554/cam1" &&
+                     rtspAdded->displayName == "Cam 1",
+                 "Không thể thêm nguồn RTSP vào catalog.")) return 1;
+    if (!require(!catalog.updateRtsp(rtspId, "", "Empty Endpoint"),
+                 "updateRtsp phải từ chối endpoint rỗng.")) return 1;
+    if (!require(!catalog.updateRtsp(sourceId, "rtsp://127.0.0.1:8554/cam2", "Wrong Type"),
+                 "updateRtsp không được sửa source không phải RTSP.")) return 1;
+    if (!require(catalog.updateRtsp(rtspId, "rtsps://127.0.0.1:8555/cam1-hd", "Cam 1 HD"),
+                 "updateRtsp thất bại với nguồn RTSP hợp lệ.")) return 1;
+    const auto rtspUpdated = catalog.find(rtspId);
+    if (!require(rtspUpdated && rtspUpdated->endpoint == "rtsps://127.0.0.1:8555/cam1-hd" &&
+                     rtspUpdated->displayName == "Cam 1 HD",
+                 "updateRtsp không cập nhật đúng endpoint hoặc tên hiển thị.")) return 1;
+
     // Kiểm thử hoạt động của ObsPlaylist: thêm, điều hướng, lặp, xoá và di chuyển
     ObsPlaylist playlist;
     if (!require(playlist.empty() && playlist.size() == 0, "Playlist mới khởi tạo phải rỗng.")) return 1;

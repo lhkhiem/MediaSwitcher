@@ -59,6 +59,7 @@ public:
     ObsDualMediaTestWindow(ObsContext& context, const std::filesystem::path& mediaPath, QWidget* parent = nullptr);
     ~ObsDualMediaTestWindow() override;
     bool runCueOnlySmokeTest(const std::filesystem::path& mediaPath);
+    bool runRtspSmokeTest();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -198,6 +199,7 @@ private:
     void clearPreviewSource();
     void clearProgramSource();
     bool isCatalogSourceAvailable(uint64_t sourceId) const;
+    bool isSourceLiveOnOutput(uint64_t sourceId) const;
     void togglePanelPlayback(Panel& panel);
     void togglePanelLoop(Panel& panel);
     void resetPanel(Panel& panel);
@@ -211,6 +213,7 @@ private:
     void addCatalogSource();
     void addCatalogFiles(int sourceTypeFilter);
     void addRtspSource();
+    void editRtspSource(uint64_t sourceId);
     void removeCatalogSource();
     void removeCatalogSource(uint64_t sourceId);
     void addSelectedCatalogSourceToPlaylist();

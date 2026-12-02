@@ -87,10 +87,13 @@ bool ObsPlaybackBackend::open(const ObsCatalogSource& source, bool startPaused) 
         }
         obs_data_set_bool(settings, "is_local_file", false);
         obs_data_set_string(settings, "input", source.endpoint.c_str());
-        obs_data_set_int(settings, "buffering_mb", 2);
-        obs_data_set_int(settings, "reconnect_delay_sec", 3);
+        obs_data_set_int(settings, "buffering_mb", 0);
+        obs_data_set_int(settings, "reconnect_delay_sec", 2);
         obs_data_set_bool(settings, "hw_decode", true);
-        obs_data_set_bool(settings, "clear_on_media_end", true);
+        obs_data_set_bool(settings, "clear_on_media_end", false);
+        obs_data_set_bool(settings, "restart_on_activate", true);
+        obs_data_set_bool(settings, "close_when_inactive", false);
+        obs_data_set_string(settings, "ffmpeg_options", "rtsp_flags=prefer_tcp timeout=5000000");
         return openConfiguredSource(kSourceType, settings, std::filesystem::path(source.endpoint), false, false, true, true);
     }
 
@@ -221,7 +224,7 @@ void ObsPlaybackBackend::play() {
 }
 
 void ObsPlaybackBackend::restart() {
-    if (!m_source || !m_supportsTransport) return;
+    if (!m_source || (!m_supportsTransport && !m_liveInput)) return;
     m_pauseRequested.store(false);
     if (m_audioOutputEnabled && !setAudioMonitoring(true)) {
         LOG_ERROR("OBS media: Restart cancelled because audio monitoring could not be enabled.");
@@ -323,6 +326,11 @@ int64_t ObsPlaybackBackend::durationMs() const { return m_source ? obs_source_me
 ObsPlaybackState ObsPlaybackBackend::state() const { return m_source ? mapState(static_cast<int>(obs_source_media_get_state(m_source))) : ObsPlaybackState::None; }
 bool ObsPlaybackBackend::isAvailable() const { return m_context.isInitialized(); }
 bool ObsPlaybackBackend::isOpen() const { return m_source != nullptr; }
+bool ObsPlaybackBackend::hasVideoFrame() const {
+    if (!m_source) return false;
+    return std::max(obs_source_get_width(m_source), obs_source_get_base_width(m_source)) > 0 &&
+        std::max(obs_source_get_height(m_source), obs_source_get_base_height(m_source)) > 0;
+}
 
 void ObsPlaybackBackend::setLooping(bool enabled) {
     if (m_looping == enabled) return;
@@ -344,7 +352,7 @@ void ObsPlaybackBackend::setAudioOutputEnabled(bool enabled) {
     if (m_audioOutputEnabled == enabled) {
         if (!m_source) return;
         if (!enabled) setAudioMonitoring(false);
-        else if (m_supportsAudio && state() == ObsPlaybackState::Playing) setAudioMonitoring(true);
+        else if (m_supportsAudio && !m_pauseRequested.load()) setAudioMonitoring(true);
         return;
     }
 
@@ -360,7 +368,7 @@ void ObsPlaybackBackend::setAudioOutputEnabled(bool enabled) {
         return;
     }
 
-    if (m_supportsAudio && state() == ObsPlaybackState::Playing && !setAudioMonitoring(true)) {
+    if (m_supportsAudio && !m_pauseRequested.load() && !setAudioMonitoring(true)) {
         LOG_ERROR("OBS media: Failed to enable audio output for the playing instance.");
     } else {
         LOG_INFO("OBS media: Audio output enabled for this playback instance.");

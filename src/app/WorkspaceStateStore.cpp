@@ -166,7 +166,7 @@ WorkspaceLoadStatus WorkspaceStateStore::load(WorkspaceState& state, std::string
 
         const QJsonObject program = root.value(QStringLiteral("program")).toObject();
         state.programPositionMs = parsePosition(program.value(QStringLiteral("positionMs")));
-        state.programLoop = program.value(QStringLiteral("loop")).toBool(false);
+        state.programLoop = program.value(QStringLiteral("loop")).toBool(true);
         state.programVolume = static_cast<float>(std::clamp(program.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 1.0));
         state.programMuted = program.value(QStringLiteral("muted")).toBool(false);
 
@@ -195,7 +195,7 @@ WorkspaceLoadStatus WorkspaceStateStore::load(WorkspaceState& state, std::string
                     zone.sourceId = 0;
                 }
                 zone.positionMs = parsePosition(zoneObj.value(QStringLiteral("positionMs")));
-                zone.loop = zoneObj.value(QStringLiteral("loop")).toBool(false);
+                zone.loop = zoneObj.value(QStringLiteral("loop")).toBool(index == 1);
                 zone.volume = static_cast<float>(std::clamp(zoneObj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 1.0));
                 zone.muted = zoneObj.value(QStringLiteral("muted")).toBool(index != 1);
                 zone.blackout = zoneObj.value(QStringLiteral("blackout")).toBool(false);

@@ -168,7 +168,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, QWidget* par
 ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::filesystem::path& mediaPath, QWidget* parent)
     : QWidget(parent), m_context(context), m_selectedProgramRenderMode(ObsRenderMode::FitToScreen) {
     m_tripleZones[0] = {0, 0, 0, 640, 1080, ObsRenderMode::FitToScreen, 0, 0, 0, false, false, 1.0f, true, false, false};
-    m_tripleZones[1] = {1, 640, 0, 1920, 1080, ObsRenderMode::FitToScreen, 0, 0, 0, false, false, 1.0f, false, false, false};
+    m_tripleZones[1] = {1, 640, 0, 1920, 1080, ObsRenderMode::FitToScreen, 0, 0, 0, true, true, 1.0f, false, false, false};
     m_tripleZones[2] = {2, 2560, 0, 640, 1080, ObsRenderMode::FitToScreen, 0, 0, 0, false, false, 1.0f, true, false, false};
     const QSettings settings;
     m_language = settings.value(QStringLiteral("ui/language"), QStringLiteral("vi")).toString() == QStringLiteral("en")
@@ -812,6 +812,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     m_preview.backend = std::make_unique<ObsPlaybackBackend>(context);
     m_program.backend = std::make_unique<ObsPlaybackBackend>(context);
     m_program.backend->setRenderMode(m_selectedProgramRenderMode);
+    m_program.backend->setLooping(true);
     m_playlist = std::make_unique<ObsPlaylist>();
     m_sourceCatalog = std::make_unique<ObsSourceCatalog>();
     m_workspaceStateStore = std::make_unique<WorkspaceStateStore>(
@@ -823,7 +824,15 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
         snapshot.positionMs = static_cast<int64_t>(positionMs);
         if (const auto source = m_sourceCatalog->find(snapshot.sourceId)) {
             snapshot.valid = true;
-            snapshot.looping = false;
+            if (const auto thumbIt = m_sourceThumbnailSnapshots.find(snapshot.sourceId);
+                thumbIt != m_sourceThumbnailSnapshots.end() && thumbIt->second.valid) {
+                snapshot.looping = thumbIt->second.looping;
+            } else if (const auto progIt = m_lastProgramSnapshots.find(snapshot.sourceId);
+                       progIt != m_lastProgramSnapshots.end() && progIt->second.valid) {
+                snapshot.looping = progIt->second.looping;
+            } else {
+                snapshot.looping = (source->type == ObsCatalogSourceType::VideoFile);
+            }
         }
         showSourceThumbnail(snapshot.sourceId, image, snapshot, false);
     });
@@ -1828,6 +1837,7 @@ QWidget* ObsDualMediaTestWindow::createPanel(Panel& panel, const QString& title,
 
 bool ObsDualMediaTestWindow::openPanel(Panel& panel, const std::filesystem::path& mediaPath, bool audioOutput) {
     panel.backend->setAudioOutputEnabled(audioOutput);
+    if (&panel == &m_program) panel.backend->setLooping(true);
     if (panel.backend->open(mediaPath, !audioOutput)) return true;
     panel.statusLabel->setText(localized("Không thể tạo nguồn media OBS.", "Could not create the OBS media source."));
     return false;
@@ -2389,6 +2399,7 @@ void ObsDualMediaTestWindow::stagePreviewSnapshot(const PlaybackSnapshot& snapsh
         m_preview.backend->setAudioOutputEnabled(false);
         m_preview.backend->setRenderMode(ObsRenderMode::AspectFit);
         m_preview.backend->setVolume(m_preview.audioMuted ? 0.0f : m_preview.volume);
+        m_preview.backend->setLooping(snapshot.looping);
         m_previewRuntimeMatchesStagedFrame = true;
         initializeDisplay(m_preview);
         resizeDisplay(m_preview);
@@ -2551,6 +2562,7 @@ ObsDualMediaTestWindow::PlaybackSnapshot ObsDualMediaTestWindow::previewSnapshot
 
     PlaybackSnapshot snapshot;
     snapshot.sourceId = source.id;
+    snapshot.looping = (source.type == ObsCatalogSourceType::VideoFile);
     snapshot.valid = true;
     return snapshot;
 }
@@ -2651,6 +2663,9 @@ void ObsDualMediaTestWindow::togglePanelLoop(Panel& panel) {
     if (&panel == &m_preview && (!panel.backend || !panel.backend->isOpen() || !m_previewTransportStarted)) {
         if (!m_stagedPreviewSnapshot.valid) return;
         m_stagedPreviewSnapshot.looping = !m_stagedPreviewSnapshot.looping;
+        if (panel.backend && panel.backend->isOpen() && panel.backend->supportsTransport()) {
+            panel.backend->setLooping(m_stagedPreviewSnapshot.looping);
+        }
         panel.loopButton->setProperty("loopActive", m_stagedPreviewSnapshot.looping);
         panel.loopButton->style()->unpolish(panel.loopButton);
         panel.loopButton->style()->polish(panel.loopButton);
@@ -2758,6 +2773,10 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
 
     if (m_playlistMode) stopPlaylist();
 
+    const auto incomingSource = m_sourceCatalog ? m_sourceCatalog->find(incoming.sourceId) : std::nullopt;
+    const bool isVideo = incomingSource && incomingSource->type == ObsCatalogSourceType::VideoFile;
+    const bool targetLooping = isVideo ? true : incoming.looping;
+
     const bool shouldSwap = std::string_view(operation) == "CUT";
     rememberProgramSnapshot(outgoing);
 
@@ -2790,6 +2809,7 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
             std::swap(m_preview.backend, m_program.backend);
 
             m_program.backend->setRenderMode(m_selectedProgramRenderMode);
+            m_program.backend->setLooping(targetLooping);
             m_program.backend->setVolume(m_program.audioMuted ? 0.0f : m_program.volume);
             setProgramSourceId(incoming.sourceId, false);
 
@@ -2853,6 +2873,7 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
             }
             m_program.backend = std::move(incomingRuntime);
             m_program.backend->setRenderMode(m_selectedProgramRenderMode);
+            m_program.backend->setLooping(targetLooping);
             m_program.backend->setVolume(m_program.audioMuted ? 0.0f : m_program.volume);
             m_program.backend->setAudioOutputEnabled(true);
             setProgramSourceId(incoming.sourceId, false);
@@ -2878,7 +2899,7 @@ bool ObsDualMediaTestWindow::promotePreviewToProgram(const char* operation) {
     // snapshot. This path is used only before the operator starts PVW playback.
     m_program.backend->close();
     m_program.backend->setAudioOutputEnabled(true);
-    m_program.backend->setLooping(incoming.looping);
+    m_program.backend->setLooping(targetLooping);
     if (!openCatalogSource(*m_program.backend, incoming.sourceId, true)) {
         LOG_ERROR("OBS dual media: {} failed to create Program runtime from Preview asset.", operation);
         m_program.statusLabel->setText(localized("Không thể chuyển nguồn lên Program.", "Program promotion failed."));
@@ -2943,11 +2964,13 @@ bool ObsDualMediaTestWindow::fadePreviewToProgram() {
     } else {
         incoming = std::make_unique<ObsPlaybackBackend>(m_context);
     }
+    const auto incomingSource = m_sourceCatalog ? m_sourceCatalog->find(incomingSnapshot.sourceId) : std::nullopt;
+    const bool isVideo = incomingSource && incomingSource->type == ObsCatalogSourceType::VideoFile;
     incoming->setRenderMode(m_selectedProgramRenderMode);
     incoming->setVolume(m_program.audioMuted ? 0.0f : m_program.volume);
     // Prepare incoming media silently, then transfer the single WASAPI monitor atomically at FADE start.
     incoming->setAudioOutputEnabled(false);
-    incoming->setLooping(incomingSnapshot.looping);
+    incoming->setLooping(isVideo ? true : incomingSnapshot.looping);
     if (!transferPreviewRuntime && !openCatalogSource(*incoming, incomingSnapshot.sourceId, true)) {
         LOG_ERROR("OBS dual media: FADE failed to create incoming Program runtime.");
         return false;
@@ -3375,9 +3398,18 @@ void ObsDualMediaTestWindow::stopPlaylist() {
         if (m_tripleZones[1].activeBackend && m_tripleZones[1].activeBackend->supportsTransport()) {
             m_tripleZones[1].activeBackend->pause();
         }
+        const auto mainSource = m_sourceCatalog ? m_sourceCatalog->find(m_tripleZones[1].sourceId) : std::nullopt;
+        if (mainSource && mainSource->type == ObsCatalogSourceType::VideoFile) {
+            m_tripleZones[1].looping = true;
+            if (m_tripleZones[1].activeBackend) m_tripleZones[1].activeBackend->setLooping(true);
+        }
     } else {
         if (m_program.backend && m_program.backend->supportsTransport()) {
             m_program.backend->pause();
+        }
+        const auto programSource = m_sourceCatalog ? m_sourceCatalog->find(m_programSourceId) : std::nullopt;
+        if (programSource && programSource->type == ObsCatalogSourceType::VideoFile) {
+            if (m_program.backend) m_program.backend->setLooping(true);
         }
     }
     refreshPlaylistButtonUi();
@@ -3396,6 +3428,8 @@ bool ObsDualMediaTestWindow::activatePlaylistProgram(const char* reason) {
 
         // If the exact same source is already playing in Zone 1 (MAIN), restart from 0
         if (zone.sourceId == source->id && zone.activeBackend && zone.activeBackend->isOpen()) {
+            zone.looping = false;
+            zone.activeBackend->setLooping(false);
             if (zone.activeBackend->supportsTransport()) {
                 zone.activeBackend->restart();
             }
@@ -3455,18 +3489,22 @@ bool ObsDualMediaTestWindow::activatePlaylistProgram(const char* reason) {
 
         if (outgoingRuntime && outgoingRuntime->isOpen()) {
             if (outgoingRuntime->supportsTransport()) outgoingRuntime->pause();
+            const auto outgoingCatalogSource = m_sourceCatalog->find(outgoingSourceId);
+            const bool outgoingIsVideo = outgoingCatalogSource &&
+                outgoingCatalogSource->type == ObsCatalogSourceType::VideoFile;
+            if (outgoingIsVideo) outgoingRuntime->setLooping(true);
             PlaybackSnapshot outgoing;
             outgoing.sourceId = outgoingSourceId;
             outgoing.positionMs = outgoingRuntime->positionMs();
             outgoing.durationMs = outgoingRuntime->durationMs();
-            outgoing.looping = outgoingRuntime->isLooping();
+            outgoing.looping = outgoingIsVideo ? true : outgoingRuntime->isLooping();
             outgoing.valid = isCatalogSourceAvailable(outgoingSourceId);
             rememberProgramSnapshot(outgoing);
             const QImage outgoingFrame = captureBackendStill(*outgoingRuntime);
             if (!outgoingFrame.isNull()) showSourceThumbnail(outgoing.sourceId, outgoingFrame, outgoing, true);
             outgoingRuntime->resetRenderSource();
             outgoingRuntime->setAudioOutputEnabled(false);
-            if (outgoing.valid && obsCatalogSourceHasTimeline(m_sourceCatalog->find(outgoing.sourceId)->type)) {
+            if (outgoing.valid && outgoingCatalogSource && obsCatalogSourceHasTimeline(outgoingCatalogSource->type)) {
                 m_pausedSourceRuntimes[outgoing.sourceId] = std::move(outgoingRuntime);
             }
         }
@@ -3481,6 +3519,7 @@ bool ObsDualMediaTestWindow::activatePlaylistProgram(const char* reason) {
     }
 
     if (m_programSourceId == source->id && m_program.backend && m_program.backend->isOpen()) {
+        m_program.backend->setLooping(false);
         if (m_program.backend->supportsTransport()) {
             m_program.backend->restart();
         }
@@ -3491,13 +3530,18 @@ bool ObsDualMediaTestWindow::activatePlaylistProgram(const char* reason) {
 
     if (m_program.backend && m_program.backend->isOpen() && m_programSourceId != 0) {
         if (m_program.backend->supportsTransport()) m_program.backend->pause();
-        const PlaybackSnapshot outgoing = captureProgramSnapshot();
+        const auto outgoingCatalogSource = m_sourceCatalog->find(m_programSourceId);
+        const bool outgoingIsVideo = outgoingCatalogSource &&
+            outgoingCatalogSource->type == ObsCatalogSourceType::VideoFile;
+        if (outgoingIsVideo) m_program.backend->setLooping(true);
+        PlaybackSnapshot outgoing = captureProgramSnapshot();
+        if (outgoingIsVideo) outgoing.looping = true;
         const QImage outgoingFrame = captureBackendStill(*m_program.backend);
         rememberProgramSnapshot(outgoing);
         if (!outgoingFrame.isNull()) showSourceThumbnail(outgoing.sourceId, outgoingFrame, outgoing, true);
         m_program.backend->resetRenderSource();
         m_program.backend->setAudioOutputEnabled(false);
-        if (outgoing.valid && obsCatalogSourceHasTimeline(m_sourceCatalog->find(outgoing.sourceId)->type)) {
+        if (outgoing.valid && outgoingCatalogSource && obsCatalogSourceHasTimeline(outgoingCatalogSource->type)) {
             m_pausedSourceRuntimes[outgoing.sourceId] = std::move(m_program.backend);
         }
     }
@@ -4043,12 +4087,16 @@ uint64_t ObsDualMediaTestWindow::appendWorkspaceState(const WorkspaceState& stat
     uint64_t restoredPreviewId = 0;
     if (const auto restored = restoredIds.find(state.previewSourceId); restored != restoredIds.end()) {
         restoredPreviewId = restored->second;
+        const auto src = m_sourceCatalog->find(restoredPreviewId);
+        const bool previewLoop = (src && src->type == ObsCatalogSourceType::VideoFile) ? true : state.previewLoop;
         m_lastProgramSnapshots[restoredPreviewId] = {
-            restoredPreviewId, state.previewPositionMs, 0, state.previewLoop, true};
+            restoredPreviewId, state.previewPositionMs, 0, previewLoop, true};
     }
     if (const auto restored = restoredIds.find(state.programSourceId); restored != restoredIds.end()) {
+        const auto src = m_sourceCatalog->find(restored->second);
+        const bool programLoop = (src && src->type == ObsCatalogSourceType::VideoFile) ? true : state.programLoop;
         m_lastProgramSnapshots[restored->second] = {
-            restored->second, state.programPositionMs, 0, state.programLoop, true};
+            restored->second, state.programPositionMs, 0, programLoop, true};
     }
 
     for (size_t z = 0; z < 3; ++z) {
@@ -4057,10 +4105,20 @@ uint64_t ObsDualMediaTestWindow::appendWorkspaceState(const WorkspaceState& stat
         uint64_t restoredZoneSourceId = 0;
         if (const auto it = restoredIds.find(savedZone.sourceId); it != restoredIds.end()) {
             restoredZoneSourceId = it->second;
+            const auto src = m_sourceCatalog->find(restoredZoneSourceId);
+            const bool isMainVideo = (z == 1 && src && src->type == ObsCatalogSourceType::VideoFile);
+            const auto existingIt = m_lastProgramSnapshots.find(restoredZoneSourceId);
+            const bool existingLoop = (existingIt != m_lastProgramSnapshots.end() && existingIt->second.looping);
             m_lastProgramSnapshots[restoredZoneSourceId] = {
-                restoredZoneSourceId, savedZone.positionMs, 0, savedZone.loop, true};
+                restoredZoneSourceId, savedZone.positionMs, 0, isMainVideo || savedZone.loop || existingLoop, true};
         }
         zone.sourceId = restoredZoneSourceId;
+        if (z == 1) {
+            const auto src = restoredZoneSourceId != 0 ? m_sourceCatalog->find(restoredZoneSourceId) : std::nullopt;
+            if (!src || src->type == ObsCatalogSourceType::VideoFile || src->type == ObsCatalogSourceType::ColorBlank) {
+                zone.looping = true;
+            }
+        }
     }
 
     if (state.layoutMode == 1) {
@@ -4186,7 +4244,7 @@ void ObsDualMediaTestWindow::applyWorkspaceSettings(const WorkspaceState& state,
         zone.width = in.width;
         zone.height = in.height;
         zone.renderMode = static_cast<ObsRenderMode>(std::clamp(in.renderMode, 0, 2));
-        zone.looping = in.loop;
+        zone.looping = (z == 1) ? true : in.loop;
         zone.volume = in.volume;
         zone.audioMuted = in.muted;
         zone.blackout = in.blackout;
@@ -4241,6 +4299,7 @@ bool ObsDualMediaTestWindow::replaceWorkspace(const WorkspaceState& state) {
     if (const auto blank = m_sourceCatalog->find(previewBlankId)) stagePreviewSource(*blank);
     if (const auto blank = m_sourceCatalog->find(programBlankId)) {
         m_program.backend->setAudioOutputEnabled(true);
+        m_program.backend->setLooping(true);
         if (!m_program.backend->open(*blank)) {
             LOG_ERROR("OBS workspace: failed to open the safe Program Blank while replacing workspace.");
             return false;
@@ -5131,13 +5190,19 @@ void ObsDualMediaTestWindow::setLayoutMode(LayoutMode mode) {
             zone.activeBackend->setRenderMode(zone.renderMode);
             zone.activeBackend->setVolume((m_program.audioMuted || zone.audioMuted) ? 0.0f : m_program.volume);
             zone.activeBackend->setAudioOutputEnabled(!zone.audioMuted);
-            zone.activeBackend->setLooping(zone.looping);
 
             const uint64_t targetId = (zone.sourceId != 0 && m_sourceCatalog && m_sourceCatalog->find(zone.sourceId))
                 ? zone.sourceId : fallbackBlankId;
+            const auto targetSrc = targetId != 0 && m_sourceCatalog ? m_sourceCatalog->find(targetId) : std::nullopt;
+            if (z == 1 && (!targetSrc || targetSrc->type == ObsCatalogSourceType::VideoFile ||
+                           targetSrc->type == ObsCatalogSourceType::ColorBlank)) {
+                zone.looping = true;
+            }
+            zone.activeBackend->setLooping(zone.looping);
+
             if (targetId != 0 && !zone.activeBackend->isOpen()) {
-                if (const auto src = m_sourceCatalog->find(targetId)) {
-                    if (zone.activeBackend->open(*src, false)) {
+                if (targetSrc) {
+                    if (zone.activeBackend->open(*targetSrc, false)) {
                         zone.sourceId = targetId;
                         if (const auto snap = m_lastProgramSnapshots.find(targetId);
                             snap != m_lastProgramSnapshots.end() && snap->second.positionMs > 0 &&
@@ -5183,6 +5248,10 @@ void ObsDualMediaTestWindow::setLayoutMode(LayoutMode mode) {
             }
         }
         if (m_program.backend) {
+            const auto programSrc = m_sourceCatalog ? m_sourceCatalog->find(m_programSourceId) : std::nullopt;
+            if (programSrc && programSrc->type == ObsCatalogSourceType::VideoFile) {
+                m_program.backend->setLooping(true);
+            }
             if (!m_program.backend->isOpen() && m_programSourceId != 0) {
                 openCatalogSource(*m_program.backend, m_programSourceId, false);
             }
@@ -5232,6 +5301,8 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
     auto& zone = m_tripleZones[static_cast<size_t>(zoneIndex)];
     const bool incomingTransportStarted = m_previewTransportStarted;
     const bool shouldSwap = std::string_view(operation) == "CUT";
+    const bool targetLooping = (zoneIndex == 1 && source->type == ObsCatalogSourceType::VideoFile)
+        ? true : incoming.looping;
 
     // Fast path: PVW already owns a warmed-up decoder for this exact source.
     if (m_preview.backend && m_preview.backend->isOpen() && m_previewSourceId == incoming.sourceId) {
@@ -5253,13 +5324,14 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
             m_previewRuntimeMatchesStagedFrame = false;
 
             incomingRuntime->setRenderMode(zone.renderMode);
-            incomingRuntime->setLooping(incoming.looping);
+            incomingRuntime->setLooping(targetLooping);
             incomingRuntime->setVolume((m_program.audioMuted || zone.audioMuted) ? 0.0f : m_program.volume);
             incomingRuntime->setAudioOutputEnabled(!zone.audioMuted);
             if (incomingRuntime->supportsTransport()) incomingRuntime->play();
 
             std::unique_ptr<ObsPlaybackBackend> outgoingRuntime;
             uint64_t outgoingSourceId = 0;
+            bool outgoingLooping = zone.looping;
             {
                 std::lock_guard<std::mutex> lock(m_tripleRenderMutex);
                 if (zone.pendingBackend) zone.pendingBackend->close();
@@ -5268,9 +5340,10 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
                 zone.pendingSwapPreview = false;
                 outgoingRuntime = std::move(zone.activeBackend);
                 outgoingSourceId = zone.sourceId;
+                outgoingLooping = zone.looping;
                 zone.activeBackend = std::move(incomingRuntime);
                 zone.sourceId = incoming.sourceId;
-                zone.looping = incoming.looping;
+                zone.looping = targetLooping;
             }
 
             PlaybackSnapshot outSnap;
@@ -5289,7 +5362,7 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
                 outSnap.sourceId = outgoingSourceId;
                 outSnap.positionMs = 0;
                 outSnap.durationMs = 0;
-                outSnap.looping = zone.looping;
+                outSnap.looping = outgoingLooping;
                 outSnap.valid = true;
                 if (const auto it = m_lastProgramSnapshots.find(outgoingSourceId); it != m_lastProgramSnapshots.end()) {
                     outSnap = it->second;
@@ -5321,7 +5394,7 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
     // Double-buffered background warmup: keep current activeBackend rendering on LED without any black gap.
     auto pending = std::make_unique<ObsPlaybackBackend>(m_context);
     pending->setRenderMode(zone.renderMode);
-    pending->setLooping(incoming.looping);
+    pending->setLooping(targetLooping);
     pending->setVolume((m_program.audioMuted || zone.audioMuted) ? 0.0f : m_program.volume);
     pending->setAudioOutputEnabled(false);
     if (!pending->open(*source, false)) {
@@ -5339,7 +5412,7 @@ bool ObsDualMediaTestWindow::promotePreviewToZone(int zoneIndex, const char* ope
         zone.pendingBackend = std::move(pending);
         zone.pendingSourceId = incoming.sourceId;
         zone.pendingPositionMs = incoming.positionMs;
-        zone.pendingLooping = incoming.looping;
+        zone.pendingLooping = targetLooping;
         zone.pendingSwapPreview = shouldSwap;
     }
     commitPendingZoneSwaps();

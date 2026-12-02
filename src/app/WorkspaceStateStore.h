@@ -46,7 +46,7 @@ struct WorkspaceState {
     int64_t previewPositionMs{0};
     int64_t programPositionMs{0};
     bool previewLoop{false};
-    bool programLoop{false};
+    bool programLoop{true};
     float previewVolume{1.0f};
     float programVolume{1.0f};
     bool previewMuted{false};
@@ -59,7 +59,7 @@ struct WorkspaceState {
     bool blackoutAll{false};
     std::array<WorkspaceZoneState, 3> zones{{
         {0, 0, 640, 1080, 0, 0, 0, false, 1.0f, true, false},
-        {640, 0, 1920, 1080, 0, 0, 0, false, 1.0f, false, false},
+        {640, 0, 1920, 1080, 0, 0, 0, true, 1.0f, false, false},
         {2560, 0, 640, 1080, 0, 0, 0, false, 1.0f, true, false},
     }};
 };

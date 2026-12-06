@@ -1,4 +1,4 @@
-find_package(Qt6 COMPONENTS Core Gui Widgets REQUIRED)
+find_package(Qt6 COMPONENTS Core Gui Widgets Network REQUIRED)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
@@ -31,6 +31,10 @@ set(SOURCES
     engine/obs/ObsSourceCatalog.h
     engine/obs/ObsThumbnailService.cpp
     engine/obs/ObsThumbnailService.h
+    engine/obs/ObsMediaOptimizerService.cpp
+    engine/obs/ObsMediaOptimizerService.h
+    engine/obs/ObsYouTubeService.cpp
+    engine/obs/ObsYouTubeService.h
     ui/AboutDialog.cpp
     ui/AboutDialog.h
     ui/AudioMeterWidget.cpp
@@ -50,6 +54,7 @@ target_link_libraries(MediaSwitcher PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     spdlog::spdlog
     fmt::fmt
     OBS::libobs
@@ -82,6 +87,18 @@ add_custom_command(TARGET MediaSwitcher POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/app_icon.ico"
         "$<TARGET_FILE_DIR:MediaSwitcher>/app_icon.ico"
 )
+
+if (EXISTS "${YOUTUBE_TOOLS_ROOT}/yt-dlp.exe" AND EXISTS "${YOUTUBE_TOOLS_ROOT}/ffmpeg.exe")
+    add_custom_command(TARGET MediaSwitcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:MediaSwitcher>/tools"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${YOUTUBE_TOOLS_ROOT}/yt-dlp.exe"
+            "$<TARGET_FILE_DIR:MediaSwitcher>/tools/yt-dlp.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${YOUTUBE_TOOLS_ROOT}/ffmpeg.exe"
+            "$<TARGET_FILE_DIR:MediaSwitcher>/tools/ffmpeg.exe"
+    )
+endif()
 
 # Deploy Qt against the executable itself so dependency scanning does not
 # accidentally inspect the OBS/FFmpeg runtime DLL set.

@@ -33,7 +33,10 @@ QImage readImageThumbnail(const std::filesystem::path& path) {
     reader.setAutoTransform(true);
     const QSize sourceSize = reader.size();
     if (sourceSize.isValid()) {
-        reader.setScaledSize(sourceSize.scaled(kThumbnailWidth, kThumbnailHeight, Qt::KeepAspectRatio));
+        const bool swaps = (reader.transformation() & QImageIOHandler::TransformationRotate90) != 0;
+        const QSize targetBox = swaps ? QSize(kThumbnailHeight, kThumbnailWidth)
+                                      : QSize(kThumbnailWidth, kThumbnailHeight);
+        reader.setScaledSize(sourceSize.scaled(targetBox, Qt::KeepAspectRatio));
     }
     return reader.read();
 }
@@ -120,6 +123,7 @@ DecodedThumbnail decodeVideoThumbnail(
     obs_data_set_bool(settings, "is_local_file", true);
     obs_data_set_string(settings, "local_file", utf8Path.constData());
     obs_data_set_bool(settings, "looping", false);
+    obs_data_set_bool(settings, "hw_decode", true);
     // Let ffmpeg_source start only after it is attached to an active view.
     // An eager media_restart() can race its asynchronous initialization and
     // intermittently leave the poster decoder without a first frame.
@@ -216,7 +220,7 @@ public:
         int64_t thumbnailPositionMs = 0;
         if (m_type == ObsCatalogSourceType::ImageFile) {
             thumbnail = readImageThumbnail(m_path);
-        } else if (m_type == ObsCatalogSourceType::VideoFile) {
+        } else if (m_type == ObsCatalogSourceType::VideoFile || m_type == ObsCatalogSourceType::YouTubeVideo) {
             DecodedThumbnail decoded = decodeVideoThumbnail(m_path,
                 [this](const QImage& fastThumbnail, int64_t positionMs) {
                 LOG_INFO("OBS thumbnail: Fast tile ready for source #{}.", m_sourceId);
@@ -257,7 +261,7 @@ ObsThumbnailService::ObsThumbnailService() {
     // Thumbnail decoders spend most of their lifetime waiting for ffmpeg I/O.
     // A small bounded fan-out prevents the third/fourth newly added input from
     // sitting behind two full decoder deadlines.
-    m_workers.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, 6));
+    m_workers.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, 3));
     m_workers.setExpiryTimeout(10000);
 }
 
@@ -268,7 +272,9 @@ ObsThumbnailService::~ObsThumbnailService() {
 void ObsThumbnailService::request(uint64_t sourceId, const std::filesystem::path& path,
                                   ObsCatalogSourceType type) {
     if (sourceId == 0 || path.empty() ||
-        (type != ObsCatalogSourceType::VideoFile && type != ObsCatalogSourceType::ImageFile)) return;
+        (type != ObsCatalogSourceType::VideoFile &&
+         type != ObsCatalogSourceType::YouTubeVideo &&
+         type != ObsCatalogSourceType::ImageFile)) return;
 
     auto* task = new ThumbnailTask(sourceId, path, type, this);
     task->setAutoDelete(true);

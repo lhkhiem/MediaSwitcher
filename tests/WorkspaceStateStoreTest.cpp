@@ -35,6 +35,8 @@ int main(int argc, char* argv[]) {
     original.sources = {
         {17, ObsCatalogSourceType::VideoFile, L"D:/Media/Chương trình.mp4", {}, {}},
         {29, ObsCatalogSourceType::RtspCamera, {}, "rtsp://camera.local/live", "Camera sân khấu"},
+        {41, ObsCatalogSourceType::YouTubeVideo, L"D:/Cache/youtube/abc_1080p.mp4", "https://www.youtube.com/watch?v=abc", "Video YouTube Sự Kiện", false, 1080},
+        {42, ObsCatalogSourceType::YouTubeVideo, {}, "https://www.youtube.com/live/xyzLive", "Livestream YouTube", true, 720},
     };
     original.playlistSourceIds = {17, 17};
     original.previewSourceId = 29;
@@ -76,7 +78,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "Không thể đọc workspace: " << error << '\n';
         return 1;
     }
-    if (!require(restored.sources.size() == 2, "Sai số lượng source sau round-trip.")) return 1;
+    if (!require(restored.sources.size() == 4, "Sai số lượng source sau round-trip.")) return 1;
     if (!require(restored.sources[0].path == original.sources[0].path, "Đường dẫn UTF-8/UTF-16 không được bảo toàn.")) return 1;
     if (!require(QString::fromStdWString(restored.sources[0].path.wstring()) ==
                      QStringLiteral("D:/Media/Chương trình.mp4"),
@@ -85,6 +87,18 @@ int main(int argc, char* argv[]) {
                  "Tên camera tiếng Việt không được bảo toàn.")) return 1;
     if (!require(QString::fromUtf8(restored.sources[1].displayName.c_str()) == QStringLiteral("Camera sân khấu"),
                  "Tên camera tiếng Việt bị mojibake.")) return 1;
+    if (!require(restored.sources[2].type == ObsCatalogSourceType::YouTubeVideo &&
+                     restored.sources[2].endpoint == "https://www.youtube.com/watch?v=abc" &&
+                     restored.sources[2].displayName == "Video YouTube Sự Kiện" &&
+                     !restored.sources[2].isLiveStream &&
+                     restored.sources[2].maxHeight == 1080,
+                 "Nguồn YouTube VOD không được bảo toàn sau round-trip.")) return 1;
+    if (!require(restored.sources[3].type == ObsCatalogSourceType::YouTubeVideo &&
+                     restored.sources[3].path.empty() &&
+                     restored.sources[3].endpoint == "https://www.youtube.com/live/xyzLive" &&
+                     restored.sources[3].isLiveStream &&
+                     restored.sources[3].maxHeight == 720,
+                 "Nguồn YouTube Live không được bảo toàn sau round-trip.")) return 1;
     if (!require(restored.playlistSourceIds == original.playlistSourceIds,
                  "Thứ tự hoặc source trùng trong playlist không được bảo toàn.")) return 1;
     if (!require(restored.previewSourceId == 29 && restored.programSourceId == 17,
@@ -137,12 +151,18 @@ int main(int argc, char* argv[]) {
     relinkFile.close();
     ObsSourceCatalog catalog;
     const uint64_t sourceId = catalog.add(std::filesystem::path(L"D:/Media/missing.mp4"));
+    if (!require(catalog.updateOptimizedPath(sourceId, std::filesystem::path(relinkPath.toStdWString())),
+                 "Không thể gán optimizedPath cho VideoFile.")) return 1;
+    const auto withProxy = catalog.find(sourceId);
+    if (!require(withProxy && !withProxy->optimizedPath.empty(),
+                 "optimizedPath phải được lưu trên catalog source.")) return 1;
     if (!require(catalog.relinkLocalFile(sourceId, std::filesystem::path(relinkPath.toStdWString())),
                  "Không thể relink source tới file hợp lệ.")) return 1;
     const auto relinked = catalog.find(sourceId);
     if (!require(relinked && relinked->id == sourceId &&
+                     relinked->optimizedPath.empty() &&
                      QString::fromStdWString(relinked->path.wstring()) == relinkPath,
-                 "Relink không giữ nguyên source ID hoặc đường dẫn mới.")) return 1;
+                 "Relink không giữ nguyên source ID, không xoá proxy cũ hoặc đường dẫn mới sai.")) return 1;
     QFile::remove(relinkPath);
 
     const uint64_t rtspId = catalog.addRtsp("rtsp://127.0.0.1:8554/cam1", "Cam 1");
@@ -161,6 +181,24 @@ int main(int argc, char* argv[]) {
     if (!require(rtspUpdated && rtspUpdated->endpoint == "rtsps://127.0.0.1:8555/cam1-hd" &&
                      rtspUpdated->displayName == "Cam 1 HD",
                  "updateRtsp không cập nhật đúng endpoint hoặc tên hiển thị.")) return 1;
+
+    const uint64_t ytVodId = catalog.addYouTube(
+        "https://www.youtube.com/watch?v=testVod", "YT VOD", 1080,
+        std::filesystem::path(L"D:/Cache/testVod_1080p.mp4"), false, {});
+    const auto ytVodAdded = catalog.find(ytVodId);
+    if (!require(ytVodAdded && ytVodAdded->type == ObsCatalogSourceType::YouTubeVideo &&
+                     obsCatalogSourceHasTimeline(*ytVodAdded),
+                 "YouTube VOD phải có timeline để auto-loop và hỗ trợ playlist.")) return 1;
+    if (!require(!catalog.relinkLocalFile(ytVodId, std::filesystem::path(L"D:/Media/other.mp4")),
+                 "relinkLocalFile phải từ chối nguồn YouTubeVideo.")) return 1;
+    if (!require(catalog.updateYouTube(ytVodId, "https://www.youtube.com/live/testLive", "YT Live", 720,
+                                       {}, true, "https://manifest.example/live.m3u8"),
+                 "updateYouTube thất bại khi cập nhật sang Live HLS.")) return 1;
+    const auto ytLiveUpdated = catalog.find(ytVodId);
+    if (!require(ytLiveUpdated && ytLiveUpdated->isLiveStream &&
+                     !obsCatalogSourceHasTimeline(*ytLiveUpdated) &&
+                     ytLiveUpdated->liveStreamUrl == "https://manifest.example/live.m3u8",
+                 "YouTube Live không được đánh dấu đúng hoặc không tắt timeline.")) return 1;
 
     // Kiểm thử hoạt động của ObsPlaylist: thêm, điều hướng, lặp, xoá và di chuyển
     ObsPlaylist playlist;

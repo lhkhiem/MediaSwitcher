@@ -74,6 +74,7 @@ public:
     void setRenderMode(ObsRenderMode mode) { m_renderMode.store(mode); }
     ObsRenderMode renderMode() const { return m_renderMode.load(); }
     void render(uint32_t width, uint32_t height) const;
+    void renderAspectFit(uint32_t width, uint32_t height) const;
     void renderRect(int x, int y, uint32_t width, uint32_t height) const;
     void logDiagnostics() const;
 
@@ -89,6 +90,7 @@ private:
     void disconnectMediaSignals();
     void connectAudioCapture();
     void disconnectAudioCapture();
+    void renderRectWithMode(int x, int y, uint32_t width, uint32_t height, ObsRenderMode mode) const;
     void enforcePendingSeek();
 
     ObsContext& m_context;

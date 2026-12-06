@@ -28,6 +28,9 @@ struct WorkspaceSourceRecord {
     std::filesystem::path path;
     std::string endpoint;
     std::string displayName;
+    bool isLiveStream{false};
+    int maxHeight{1080};
+    std::filesystem::path optimizedPath;
 };
 
 struct WorkspaceState {

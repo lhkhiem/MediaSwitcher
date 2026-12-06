@@ -32,13 +32,22 @@ const char* obsCatalogSourceTypeName(ObsCatalogSourceType type) {
     case ObsCatalogSourceType::AudioFile: return "AUDIO";
     case ObsCatalogSourceType::ImageFile: return "IMAGE";
     case ObsCatalogSourceType::RtspCamera: return "RTSP";
+    case ObsCatalogSourceType::YouTubeVideo: return "YOUTUBE";
     case ObsCatalogSourceType::ColorBlank: return "BLANK";
     }
     return "UNKNOWN";
 }
 
 bool obsCatalogSourceHasTimeline(ObsCatalogSourceType type) {
-    return type == ObsCatalogSourceType::VideoFile || type == ObsCatalogSourceType::AudioFile;
+    return type == ObsCatalogSourceType::VideoFile || type == ObsCatalogSourceType::AudioFile ||
+        type == ObsCatalogSourceType::YouTubeVideo;
+}
+
+bool obsCatalogSourceHasTimeline(const ObsCatalogSource& source) {
+    if (source.type == ObsCatalogSourceType::YouTubeVideo) {
+        return !source.isLiveStream && !source.path.empty();
+    }
+    return obsCatalogSourceHasTimeline(source.type);
 }
 
 uint64_t ObsSourceCatalog::add(const std::filesystem::path& path) {
@@ -59,6 +68,53 @@ bool ObsSourceCatalog::updateRtsp(uint64_t id, std::string endpoint, std::string
     }
     source->endpoint = std::move(endpoint);
     source->displayName = std::move(displayName);
+    return true;
+}
+
+uint64_t ObsSourceCatalog::addYouTube(std::string endpoint, std::string displayName, int maxHeight,
+                                      std::filesystem::path cachedPath, bool isLiveStream,
+                                      std::string liveStreamUrl) {
+    const uint64_t id = replaceFirstBlank(ObsCatalogSourceType::YouTubeVideo, std::move(cachedPath),
+                                          std::move(endpoint), std::move(displayName));
+    const auto source = std::find_if(m_sources.begin(), m_sources.end(), [id](const ObsCatalogSource& candidate) {
+        return candidate.id == id;
+    });
+    if (source != m_sources.end()) {
+        source->isLiveStream = isLiveStream;
+        source->maxHeight = maxHeight > 0 ? maxHeight : 1080;
+        source->liveStreamUrl = std::move(liveStreamUrl);
+    }
+    return id;
+}
+
+bool ObsSourceCatalog::updateYouTube(uint64_t id, std::string endpoint, std::string displayName, int maxHeight,
+                                       std::filesystem::path cachedPath, bool isLiveStream,
+                                       std::string liveStreamUrl) {
+    if (endpoint.empty()) return false;
+    const auto source = std::find_if(m_sources.begin(), m_sources.end(), [id](const ObsCatalogSource& candidate) {
+        return candidate.id == id;
+    });
+    if (source == m_sources.end() || source->systemSource || source->type != ObsCatalogSourceType::YouTubeVideo) {
+        return false;
+    }
+    source->endpoint = std::move(endpoint);
+    source->displayName = std::move(displayName);
+    source->maxHeight = maxHeight > 0 ? maxHeight : 1080;
+    source->path = std::move(cachedPath);
+    source->isLiveStream = isLiveStream;
+    source->liveStreamUrl = std::move(liveStreamUrl);
+    return true;
+}
+
+bool ObsSourceCatalog::updateOptimizedPath(uint64_t id, std::filesystem::path optimizedPath) {
+    const auto source = std::find_if(m_sources.begin(), m_sources.end(), [id](const ObsCatalogSource& candidate) {
+        return candidate.id == id;
+    });
+    if (source == m_sources.end() || source->systemSource ||
+        (source->type != ObsCatalogSourceType::VideoFile && source->type != ObsCatalogSourceType::ImageFile)) {
+        return false;
+    }
+    source->optimizedPath = std::move(optimizedPath);
     return true;
 }
 
@@ -96,10 +152,13 @@ bool ObsSourceCatalog::relinkLocalFile(uint64_t id, const std::filesystem::path&
         return candidate.id == id;
     });
     if (source == m_sources.end() || source->systemSource ||
-        source->type == ObsCatalogSourceType::RtspCamera || source->type == ObsCatalogSourceType::ColorBlank) {
+        source->type == ObsCatalogSourceType::RtspCamera ||
+        source->type == ObsCatalogSourceType::YouTubeVideo ||
+        source->type == ObsCatalogSourceType::ColorBlank) {
         return false;
     }
     source->path = path;
+    source->optimizedPath.clear();
     source->type = classifyObsLocalFile(path);
     return true;
 }

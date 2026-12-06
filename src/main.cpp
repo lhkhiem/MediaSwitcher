@@ -252,6 +252,36 @@ int main(int argc, char* argv[]) {
         return passed ? 0 : 1;
     }
 
+    if (QCoreApplication::arguments().contains(QStringLiteral("--obs-youtube-smoke-test"))) {
+        LOG_INFO("Startup mode: OBS YouTube workflow smoke test");
+        ObsContext obsContext;
+        if (!obsContext.initialize()) {
+            LOG_ERROR("OBS YouTube smoke test could not initialize OBS.");
+            return -1;
+        }
+        ObsDualMediaTestWindow testWindow(obsContext);
+        testWindow.show();
+        QApplication::processEvents();
+        const bool passed = testWindow.runYouTubeSmokeTest();
+        LOG_INFO("OBS YouTube workflow smoke: result={}", passed ? "PASS" : "FAIL");
+        return passed ? 0 : 1;
+    }
+
+    if (QCoreApplication::arguments().contains(QStringLiteral("--obs-optimize-smoke-test"))) {
+        LOG_INFO("Startup mode: OBS FullHD Media Optimize smoke test");
+        ObsContext obsContext;
+        if (!obsContext.initialize()) {
+            LOG_ERROR("OBS optimize smoke test could not initialize OBS.");
+            return -1;
+        }
+        ObsDualMediaTestWindow testWindow(obsContext);
+        testWindow.show();
+        QApplication::processEvents();
+        const bool passed = testWindow.runOptimizeSmokeTest();
+        LOG_INFO("OBS FullHD Media Optimize smoke: result={}", passed ? "PASS" : "FAIL");
+        return passed ? 0 : 1;
+    }
+
     if (!thumbnailSmokeTestPath.isEmpty()) {
         LOG_INFO("Startup mode: OBS thumbnail smoke test");
         ObsContext obsContext;

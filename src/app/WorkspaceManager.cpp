@@ -17,6 +17,9 @@ bool WorkspaceManager::initialize() {
     if (!createDirectoryIfNotExists(basePath)) return false;
     if (!createDirectoryIfNotExists(basePath + "/logs")) return false;
     if (!createDirectoryIfNotExists(basePath + "/data")) return false;
+    if (!createDirectoryIfNotExists(basePath + "/cache")) return false;
+    if (!createDirectoryIfNotExists(basePath + "/cache/youtube")) return false;
+    if (!createDirectoryIfNotExists(basePath + "/cache/media")) return false;
 
     return true;
 }

@@ -3,7 +3,7 @@
 
 #define AppName "MediaSwitcher"
 #define AppFullName "MediaSwitcher Studio"
-#define AppVersion "1.5.0"
+#define AppVersion "1.6.0"
 #define AppPublisher "Lê Khiêm"
 #define AppURL "https://lekhiem.io.vn"
 #define AppExeName "MediaSwitcher.exe"
@@ -94,6 +94,9 @@ Source: "{#SourceRoot}\bin\64bit\libx264-164.dll"; DestDir: "{app}\bin\64bit"; F
 Source: "{#SourceRoot}\bin\64bit\srt.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
 Source: "{#SourceRoot}\bin\64bit\w32-pthreads.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
 Source: "{#SourceRoot}\bin\64bit\zlib.dll"; DestDir: "{app}\bin\64bit"; Flags: ignoreversion
+
+; Công cụ YouTube playback (yt-dlp + ffmpeg standalone)
+Source: "{#SourceRoot}\bin\64bit\tools\*"; DestDir: "{app}\bin\64bit\tools"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Plugin và data phải giữ vị trí tương đối so với bin\64bit
 Source: "{#SourceRoot}\obs-plugins\64bit\*.dll"; DestDir: "{app}\obs-plugins\64bit"; Flags: ignoreversion

@@ -42,6 +42,7 @@ bool ObsPlaybackBackend::open(const std::filesystem::path& path, bool startPause
     obs_data_set_bool(settings, "is_local_file", true);
     obs_data_set_string(settings, "local_file", utf8Path.constData());
     obs_data_set_bool(settings, "looping", m_looping);
+    obs_data_set_bool(settings, "hw_decode", true);
     // Create the source inactive. This lets a Preview request register its
     // paused intent before ffmpeg_source receives its first start action.
     obs_data_set_bool(settings, "restart_on_activate", true);
@@ -51,6 +52,12 @@ bool ObsPlaybackBackend::open(const std::filesystem::path& path, bool startPause
 
 bool ObsPlaybackBackend::open(const ObsCatalogSource& source, bool startPaused) {
     if (source.type == ObsCatalogSourceType::VideoFile || source.type == ObsCatalogSourceType::AudioFile) {
+        const auto& effectivePath = (!source.optimizedPath.empty() && std::filesystem::is_regular_file(source.optimizedPath))
+            ? source.optimizedPath
+            : source.path;
+        return open(effectivePath, startPaused);
+    }
+    if (source.type == ObsCatalogSourceType::YouTubeVideo && !source.isLiveStream) {
         return open(source.path, startPaused);
     }
 
@@ -65,13 +72,34 @@ bool ObsPlaybackBackend::open(const ObsCatalogSource& source, bool startPaused) 
         return false;
     }
 
-    if (source.type == ObsCatalogSourceType::ImageFile) {
-        if (!std::filesystem::is_regular_file(source.path)) {
-            LOG_ERROR("OBS image: File does not exist or is not a regular file: '{}'.", toUtf8Path(source.path));
+    if (source.type == ObsCatalogSourceType::YouTubeVideo && source.isLiveStream) {
+        if (source.liveStreamUrl.empty()) {
+            LOG_ERROR("OBS YouTube Live: Refusing to open because resolved stream URL is empty.");
             obs_data_release(settings);
             return false;
         }
-        const auto absolutePath = std::filesystem::absolute(source.path);
+        obs_data_set_bool(settings, "is_local_file", false);
+        obs_data_set_string(settings, "input", source.liveStreamUrl.c_str());
+        obs_data_set_int(settings, "buffering_mb", 1);
+        obs_data_set_int(settings, "reconnect_delay_sec", 2);
+        obs_data_set_bool(settings, "hw_decode", true);
+        obs_data_set_bool(settings, "clear_on_media_end", false);
+        obs_data_set_bool(settings, "restart_on_activate", true);
+        obs_data_set_bool(settings, "close_when_inactive", false);
+        obs_data_set_string(settings, "ffmpeg_options", "reconnect=1 reconnect_streamed=1 reconnect_delay_max=3");
+        return openConfiguredSource(kSourceType, settings, std::filesystem::path(source.endpoint), false, false, true, true);
+    }
+
+    if (source.type == ObsCatalogSourceType::ImageFile) {
+        const auto& effectivePath = (!source.optimizedPath.empty() && std::filesystem::is_regular_file(source.optimizedPath))
+            ? source.optimizedPath
+            : source.path;
+        if (!std::filesystem::is_regular_file(effectivePath)) {
+            LOG_ERROR("OBS image: File does not exist or is not a regular file: '{}'.", toUtf8Path(effectivePath));
+            obs_data_release(settings);
+            return false;
+        }
+        const auto absolutePath = std::filesystem::absolute(effectivePath);
         const QByteArray utf8Path = QString::fromStdWString(absolutePath.wstring()).toUtf8();
         obs_data_set_string(settings, "file", utf8Path.constData());
         obs_data_set_bool(settings, "unload", false);
@@ -399,7 +427,15 @@ void ObsPlaybackBackend::render(uint32_t width, uint32_t height) const {
     renderRect(0, 0, width, height);
 }
 
+void ObsPlaybackBackend::renderAspectFit(uint32_t width, uint32_t height) const {
+    renderRectWithMode(0, 0, width, height, ObsRenderMode::AspectFit);
+}
+
 void ObsPlaybackBackend::renderRect(int x, int y, uint32_t width, uint32_t height) const {
+    renderRectWithMode(x, y, width, height, m_renderMode.load());
+}
+
+void ObsPlaybackBackend::renderRectWithMode(int x, int y, uint32_t width, uint32_t height, ObsRenderMode mode) const {
     if (!m_view || width == 0 || height == 0) return;
     uint32_t sourceWidth = m_source ? obs_source_get_width(m_source) : 0;
     uint32_t sourceHeight = m_source ? obs_source_get_height(m_source) : 0;
@@ -415,7 +451,7 @@ void ObsPlaybackBackend::renderRect(int x, int y, uint32_t width, uint32_t heigh
     float scaleY = 1.0f;
     float offsetX = 0.0f;
     float offsetY = 0.0f;
-    switch (m_renderMode.load()) {
+    switch (mode) {
     case ObsRenderMode::FitToScreen:
         scaleX = static_cast<float>(width) / static_cast<float>(sourceWidth);
         scaleY = static_cast<float>(height) / static_cast<float>(sourceHeight);

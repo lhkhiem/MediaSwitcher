@@ -30,6 +30,7 @@ QString sourceTypeName(ObsCatalogSourceType type) {
     case ObsCatalogSourceType::AudioFile: return QStringLiteral("audio");
     case ObsCatalogSourceType::ImageFile: return QStringLiteral("image");
     case ObsCatalogSourceType::RtspCamera: return QStringLiteral("rtsp");
+    case ObsCatalogSourceType::YouTubeVideo: return QStringLiteral("youtube");
     case ObsCatalogSourceType::ColorBlank: return QStringLiteral("blank");
     }
     return {};
@@ -40,6 +41,7 @@ std::optional<ObsCatalogSourceType> parseSourceType(const QString& value) {
     if (value == QStringLiteral("audio")) return ObsCatalogSourceType::AudioFile;
     if (value == QStringLiteral("image")) return ObsCatalogSourceType::ImageFile;
     if (value == QStringLiteral("rtsp")) return ObsCatalogSourceType::RtspCamera;
+    if (value == QStringLiteral("youtube")) return ObsCatalogSourceType::YouTubeVideo;
     return std::nullopt;
 }
 
@@ -121,7 +123,18 @@ WorkspaceLoadStatus WorkspaceStateStore::load(WorkspaceState& state, std::string
         source.path = std::filesystem::path(object.value(QStringLiteral("path")).toString().toStdWString());
         source.endpoint = object.value(QStringLiteral("endpoint")).toString().toUtf8().toStdString();
         source.displayName = object.value(QStringLiteral("displayName")).toString().toUtf8().toStdString();
-        if (source.type == ObsCatalogSourceType::RtspCamera ? source.endpoint.empty() : source.path.empty()) continue;
+        source.isLiveStream = object.value(QStringLiteral("isLiveStream")).toBool(false);
+        source.maxHeight = std::clamp(object.value(QStringLiteral("maxHeight")).toInt(1080), 360, 2160);
+        const QString optPath = object.value(QStringLiteral("optimizedPath")).toString();
+        if (!optPath.isEmpty()) {
+            const std::filesystem::path optFs(optPath.toStdWString());
+            if (std::filesystem::is_regular_file(optFs)) {
+                source.optimizedPath = optFs;
+            }
+        }
+        const bool requiresEndpoint = source.type == ObsCatalogSourceType::RtspCamera ||
+            source.type == ObsCatalogSourceType::YouTubeVideo;
+        if (requiresEndpoint ? source.endpoint.empty() : source.path.empty()) continue;
         state.sources.push_back(std::move(source));
     }
 
@@ -216,6 +229,13 @@ bool WorkspaceStateStore::save(const WorkspaceState& state, std::string& error) 
         object.insert(QStringLiteral("path"), toQString(source.path));
         object.insert(QStringLiteral("endpoint"), QString::fromUtf8(source.endpoint.c_str()));
         object.insert(QStringLiteral("displayName"), QString::fromUtf8(source.displayName.c_str()));
+        if (source.type == ObsCatalogSourceType::YouTubeVideo) {
+            object.insert(QStringLiteral("isLiveStream"), source.isLiveStream);
+            object.insert(QStringLiteral("maxHeight"), source.maxHeight);
+        }
+        if (!source.optimizedPath.empty()) {
+            object.insert(QStringLiteral("optimizedPath"), toQString(source.optimizedPath));
+        }
         sources.append(object);
     }
 

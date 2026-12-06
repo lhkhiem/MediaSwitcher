@@ -44,6 +44,8 @@ try {
         'bin\64bit\w32-pthreads.dll',
         'bin\64bit\zlib.dll',
         'bin\64bit\platforms\qwindows.dll',
+        'bin\64bit\tools\yt-dlp.exe',
+        'bin\64bit\tools\ffmpeg.exe',
         'obs-plugins\64bit\image-source.dll',
         'obs-plugins\64bit\obs-ffmpeg.dll',
         'obs-plugins\64bit\obs-transitions.dll',

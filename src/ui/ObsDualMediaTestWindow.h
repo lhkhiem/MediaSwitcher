@@ -28,9 +28,12 @@ class QTimer;
 class ObsContext;
 class ObsPlaybackBackend;
 enum class ObsRenderMode;
+enum class ObsCatalogSourceType;
 class ObsPlaylist;
 class ObsSourceCatalog;
 class ObsProgramOutputWindow;
+class ObsYouTubeService;
+class ObsMediaOptimizerService;
 class AudioMeterWidget;
 class WorkspaceStateStore;
 struct WorkspaceState;
@@ -60,6 +63,8 @@ public:
     ~ObsDualMediaTestWindow() override;
     bool runCueOnlySmokeTest(const std::filesystem::path& mediaPath);
     bool runRtspSmokeTest();
+    bool runYouTubeSmokeTest();
+    bool runOptimizeSmokeTest();
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -214,6 +219,19 @@ private:
     void addCatalogFiles(int sourceTypeFilter);
     void addRtspSource();
     void editRtspSource(uint64_t sourceId);
+    void addYouTubeSource();
+    void editYouTubeSource(uint64_t sourceId);
+    void clearYouTubeCache();
+    void updateYouTubeTool();
+    bool promoteSourceDirectlyToMain(uint64_t sourceId, const char* operation);
+    std::filesystem::path youtubeCacheDir() const;
+    std::filesystem::path mediaOptimizeCacheDir() const;
+    void scheduleMediaOptimization(uint64_t sourceId, bool force = false);
+    void clearMediaOptimizeCache();
+    void cachePausedRuntime(uint64_t sourceId, std::unique_ptr<ObsPlaybackBackend> runtime);
+    std::unique_ptr<ObsPlaybackBackend> takePausedRuntime(uint64_t sourceId);
+    void removePausedRuntime(uint64_t sourceId);
+    void clearPausedRuntimes();
     void removeCatalogSource();
     void removeCatalogSource(uint64_t sourceId);
     void addSelectedCatalogSourceToPlaylist();
@@ -224,6 +242,7 @@ private:
     bool activatePlaylistProgram(const char* reason);
     bool navigatePlaylist(bool forward, const char* reason);
     void refreshCatalogUi();
+    void updateSourceTypeFilterCounts();
     void setCatalogThumbnailSize(int width);
     void setProjectFrameRate(int index);
     void setProgramRenderMode(int index);
@@ -246,6 +265,9 @@ private:
     void applyWorkspaceSettings(const WorkspaceState& state, bool applyFrameRate);
     void selectOutputScreen();
     QScreen* selectedOutputScreen() const;
+    QString fileFilterForSourceType(ObsCatalogSourceType type) const;
+    bool reopenCatalogSourceInOutputs(uint64_t sourceId, bool resetProgramPosition);
+    void replaceCatalogSourceFile(uint64_t sourceId);
     void retryCatalogSource(uint64_t sourceId);
     void closePanels();
     QWidget* createTripleDeck(QWidget* parent);
@@ -275,6 +297,8 @@ private:
     std::unique_ptr<ObsSourceCatalog> m_sourceCatalog;
     std::unique_ptr<WorkspaceStateStore> m_workspaceStateStore;
     std::unique_ptr<ObsProgramOutputWindow> m_programOutput;
+    ObsYouTubeService* m_youtubeService{nullptr};
+    ObsMediaOptimizerService* m_mediaOptimizerService{nullptr};
     ObsContext& m_context;
     QTimer* m_timer{nullptr};
     QTimer* m_audioMeterTimer{nullptr};
@@ -294,6 +318,7 @@ private:
     QAction* m_layoutTripleAction{nullptr};
     QAction* m_testPatternMenuAction{nullptr};
     QPushButton* m_openPlaylistButton{nullptr};
+    QPushButton* m_addSourceButton{nullptr};
     QComboBox* m_catalogThumbnailSize{nullptr};
     QComboBox* m_sourceTypeFilter{nullptr};
     QComboBox* m_projectFrameRate{nullptr};
@@ -322,10 +347,16 @@ private:
     std::unordered_map<uint64_t, QPixmap> m_sourceThumbnails;
     std::unordered_map<uint64_t, QPixmap> m_sourceTimelineFrames;
     std::unordered_map<uint64_t, QLabel*> m_catalogThumbnailLabels;
+    std::unordered_map<uint64_t, QLabel*> m_catalogTitleLabels;
+    std::unordered_map<uint64_t, QString> m_youtubeProgressText;
+    std::unordered_map<uint64_t, QString> m_youtubeErrorText;
+    std::unordered_map<uint64_t, QString> m_mediaOptimizeProgressText;
+    std::unordered_set<uint64_t> m_youtubeAutoPlayMainIds;
     std::unordered_map<uint64_t, PlaybackSnapshot> m_sourceThumbnailSnapshots;
     std::unordered_map<uint64_t, PlaybackSnapshot> m_sourceTimelineFrameSnapshots;
     std::unordered_set<uint64_t> m_sourcesWithTimelineThumbnail;
     std::unordered_map<uint64_t, std::unique_ptr<ObsPlaybackBackend>> m_pausedSourceRuntimes;
+    std::vector<uint64_t> m_pausedRuntimeOrder;
     std::unordered_map<uint64_t, PlaybackSnapshot> m_lastProgramSnapshots;
     QPixmap m_stagedPreviewFrame;
     uint64_t m_stagedPreviewFrameSourceId{0};
@@ -373,10 +404,6 @@ private:
     std::array<QPushButton*, 3> m_deckZoneButtons{{nullptr, nullptr, nullptr}};
     std::array<QPushButton*, 3> m_railZoneButtons{{nullptr, nullptr, nullptr}};
     QWidget* m_zoneSelectorContainer{nullptr};
-    QWidget* m_programTripleInfoBar{nullptr};
-    QLabel* m_canvasResolutionLabel{nullptr};
-    QLabel* m_activeTargetLabel{nullptr};
-    QPushButton* m_outputStatusButton{nullptr};
     QWidget* m_previewPanel{nullptr};
     QWidget* m_programPanel{nullptr};
     QWidget* m_transitionWidget{nullptr};

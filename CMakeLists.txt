@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(MediaSwitcher VERSION 1.5.0 LANGUAGES CXX)
+project(MediaSwitcher VERSION 1.6.0 LANGUAGES CXX)
 
 include(CTest)
 
 set(OBS_RUNTIME_ROOT "" CACHE PATH "Controlled libobs runtime root")
+set(YOUTUBE_TOOLS_ROOT "D:/deps/youtube-tools" CACHE PATH "yt-dlp and ffmpeg tools root")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

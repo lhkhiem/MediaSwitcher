@@ -11,6 +11,7 @@ enum class ObsCatalogSourceType {
     AudioFile,
     ImageFile,
     RtspCamera,
+    YouTubeVideo,
     ColorBlank,
 };
 
@@ -21,17 +22,28 @@ struct ObsCatalogSource {
     std::string endpoint;
     std::string displayName;
     bool systemSource{false};
+    bool isLiveStream{false};
+    int maxHeight{1080};
+    std::string liveStreamUrl;
+    std::filesystem::path optimizedPath;
 };
 
 ObsCatalogSourceType classifyObsLocalFile(const std::filesystem::path& path);
 const char* obsCatalogSourceTypeName(ObsCatalogSourceType type);
 bool obsCatalogSourceHasTimeline(ObsCatalogSourceType type);
+bool obsCatalogSourceHasTimeline(const ObsCatalogSource& source);
 
 class ObsSourceCatalog final {
 public:
     uint64_t add(const std::filesystem::path& path);
     uint64_t addRtsp(std::string endpoint, std::string displayName);
     bool updateRtsp(uint64_t id, std::string endpoint, std::string displayName);
+    uint64_t addYouTube(std::string endpoint, std::string displayName, int maxHeight = 1080,
+                        std::filesystem::path cachedPath = {}, bool isLiveStream = false,
+                        std::string liveStreamUrl = {});
+    bool updateYouTube(uint64_t id, std::string endpoint, std::string displayName, int maxHeight,
+                       std::filesystem::path cachedPath, bool isLiveStream, std::string liveStreamUrl);
+    bool updateOptimizedPath(uint64_t id, std::filesystem::path optimizedPath);
     uint64_t addSystemBlank(std::string displayName);
     bool relinkLocalFile(uint64_t id, const std::filesystem::path& path);
     bool remove(uint64_t id);

@@ -15,6 +15,8 @@
 #include <QRegularExpression>
 #include <QRunnable>
 #include <QSettings>
+#include <QStringList>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
@@ -22,9 +24,10 @@
 
 namespace {
 constexpr const char* kAutoOptimizeSettingKey = "media/autoOptimizeFullHd";
+constexpr const char* kOptimalVideoKeysSettingKey = "media/optimalVideoKeysV1";
+constexpr int kMaxCachedOptimalKeys = 512;
 constexpr qint64 kMinValidVideoProxyBytes = 1024;
 constexpr qint64 kMinValidImageProxyBytes = 512;
-bool g_tryNvenc{true};
 constexpr int kMaxLongSide = 1920;
 constexpr int kMaxShortSide = 1080;
 
@@ -56,8 +59,14 @@ bool isHeavyOrTenBitFormat(const QString& codec, const QString& pixFmt) {
     return p.contains(QStringLiteral("10le")) ||
         p.contains(QStringLiteral("10be")) ||
         p.contains(QStringLiteral("12le")) ||
+        p.contains(QStringLiteral("p010")) ||
         p.contains(QStringLiteral("yuv422")) ||
         p.contains(QStringLiteral("yuv444"));
+}
+
+bool isMp4StreamCopyAudioSafe(const QString& audioCodec) {
+    const QString a = audioCodec.toLower();
+    return a == QStringLiteral("aac") || a == QStringLiteral("mp3");
 }
 
 struct ParsedVideoInfo {
@@ -68,6 +77,8 @@ struct ParsedVideoInfo {
     qint64 durationMs{0};
     QString codec;
     QString pixFmt;
+    QString audioCodec;
+    bool hasAudio{false};
     bool rotated90{false};
 };
 
@@ -84,6 +95,14 @@ ParsedVideoInfo parseFfmpegProbeOutput(const QString& text) {
         while (frac.size() < 3) frac.append(QLatin1Char('0'));
         const qint64 ms = frac.isEmpty() ? 0 : frac.toLongLong();
         info.durationMs = ((hh * 3600 + mm * 60 + ss) * 1000) + ms;
+    }
+
+    static const QRegularExpression audioStreamRe(
+        QStringLiteral("Stream #[^\\r\\n]*Audio:\\s*([A-Za-z0-9_]+)"));
+    const auto am = audioStreamRe.match(text);
+    if (am.hasMatch()) {
+        info.hasAudio = true;
+        info.audioCodec = am.captured(1).trimmed();
     }
 
     static const QRegularExpression videoStreamLineRe(
@@ -208,6 +227,10 @@ public:
             }
         }
 
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, id = m_sourceId] {
+            emit owner->progressChanged(id, 10, QStringLiteral("1080p ..."));
+        }, Qt::QueuedConnection);
+
         const QSize preTransformScaled = swapsDimensions ? targetEffective.transposed() : targetEffective;
         reader.setAutoTransform(true);
         reader.setScaledSize(preTransformScaled);
@@ -315,7 +338,12 @@ QSize ObsMediaOptimizerService::computeFullHdTargetSize(int width, int height,
 }
 
 ObsMediaOptimizerService::ObsMediaOptimizerService(QObject* parent) : QObject(parent) {
-    m_imageWorkers.setMaxThreadCount(2);
+    m_imageWorkers.setMaxThreadCount(std::clamp(QThread::idealThreadCount() / 2, 2, 4));
+    const QStringList savedOptimal =
+        QSettings().value(QString::fromLatin1(kOptimalVideoKeysSettingKey)).toStringList();
+    for (const QString& key : savedOptimal) {
+        if (!key.isEmpty()) m_optimalVideoKeys.insert(key);
+    }
     connect(this, &ObsMediaOptimizerService::optimizedReady, this, [this](quint64 id) {
         const uint64_t sid = static_cast<uint64_t>(id);
         m_busySourceIds.erase(sid);
@@ -338,11 +366,22 @@ ObsMediaOptimizerService::~ObsMediaOptimizerService() {
     m_imageWorkers.waitForDone();
 }
 
+void ObsMediaOptimizerService::recordOptimalVideoKey(const QString& key) {
+    if (key.isEmpty() || m_optimalVideoKeys.contains(key)) return;
+    if (m_optimalVideoKeys.size() >= kMaxCachedOptimalKeys) {
+        m_optimalVideoKeys.erase(m_optimalVideoKeys.begin());
+    }
+    m_optimalVideoKeys.insert(key);
+    QSettings().setValue(QString::fromLatin1(kOptimalVideoKeysSettingKey),
+                         QStringList(m_optimalVideoKeys.begin(), m_optimalVideoKeys.end()));
+}
+
 void ObsMediaOptimizerService::optimizeSource(uint64_t sourceId,
                                               const std::filesystem::path& sourcePath,
                                               ObsCatalogSourceType type,
                                               const std::filesystem::path& cacheDirectory,
-                                              bool force) {
+                                              bool force,
+                                              bool highPriority) {
     if (sourceId == 0 || sourcePath.empty() || !std::filesystem::is_regular_file(sourcePath)) return;
     if (type != ObsCatalogSourceType::ImageFile && type != ObsCatalogSourceType::VideoFile) return;
 
@@ -352,7 +391,6 @@ void ObsMediaOptimizerService::optimizeSource(uint64_t sourceId,
     if (type == ObsCatalogSourceType::ImageFile) {
         auto cancelFlag = std::make_shared<std::atomic_bool>(false);
         m_imageCancelFlags[sourceId] = cancelFlag;
-        emit progressChanged(sourceId, 0, QStringLiteral("1080p ..."));
         auto* task = new ImageOptimizeTask(
             sourceId, sourcePath, cacheDirectory, force, this,
             [cancelFlag] { return cancelFlag->load(); });
@@ -361,13 +399,40 @@ void ObsMediaOptimizerService::optimizeSource(uint64_t sourceId,
         return;
     }
 
+    const QString key = buildCacheKey(sourcePath);
+    const QString cacheDirQ = QString::fromStdWString(cacheDirectory.wstring());
+    const QString targetFilePath = cacheDirQ + QLatin1Char('/') + key + QStringLiteral("_1080p.mp4");
+
+    // Fast path 1: reuse existing validated FullHD proxy immediately without spawning ffmpeg.
+    if (!force) {
+        const QFileInfo existing(targetFilePath);
+        if (existing.isFile() && existing.size() > kMinValidVideoProxyBytes) {
+            m_busySourceIds.erase(sourceId);
+            emit optimizedReady(sourceId, targetFilePath);
+            return;
+        }
+        // Fast path 2: skip already-probed optimal <=1080p videos in 0 ms across restarts.
+        if (m_optimalVideoKeys.contains(key)) {
+            m_busySourceIds.erase(sourceId);
+            emit optimizationSkipped(sourceId);
+            return;
+        }
+    }
+
     VideoJob job;
     job.sourceId = sourceId;
     job.sourcePath = sourcePath;
     job.cacheDirectory = cacheDirectory;
+    job.cacheKey = key;
     job.force = force;
-    m_videoQueue.push_back(std::move(job));
-    emit progressChanged(sourceId, 0, QStringLiteral("1080p ..."));
+    if (force) {
+        emit progressChanged(sourceId, 0, QStringLiteral("1080p ..."));
+    }
+    if (highPriority) {
+        m_videoQueue.push_front(std::move(job));
+    } else {
+        m_videoQueue.push_back(std::move(job));
+    }
     if (!m_hasActiveVideoJob) {
         startNextVideoJob();
     }
@@ -429,7 +494,10 @@ void ObsMediaOptimizerService::startNextVideoJob() {
 
         const QString cacheDirQ = QString::fromStdWString(m_activeVideoJob.cacheDirectory.wstring());
         QDir().mkpath(cacheDirQ);
-        const QString key = buildCacheKey(m_activeVideoJob.sourcePath);
+        const QString key = m_activeVideoJob.cacheKey.isEmpty()
+            ? buildCacheKey(m_activeVideoJob.sourcePath)
+            : m_activeVideoJob.cacheKey;
+        m_activeVideoJob.cacheKey = key;
         m_activeVideoJob.targetFilePath = cacheDirQ + QLatin1Char('/') + key + QStringLiteral("_1080p.mp4");
         m_activeVideoJob.tempFilePath = cacheDirQ + QLatin1Char('/') + key + QStringLiteral("_1080p.part.mp4");
 
@@ -458,6 +526,9 @@ void ObsMediaOptimizerService::startNextVideoJob() {
 
         m_ffmpegProcess->start(ffmpegExe, {
             QStringLiteral("-hide_banner"),
+            QStringLiteral("-nostdin"),
+            QStringLiteral("-probesize"), QStringLiteral("2M"),
+            QStringLiteral("-analyzeduration"), QStringLiteral("1M"),
             QStringLiteral("-i"),
             QString::fromStdWString(m_activeVideoJob.sourcePath.wstring())
         });
@@ -470,7 +541,18 @@ void ObsMediaOptimizerService::startNextVideoJob() {
     }
 }
 
-void ObsMediaOptimizerService::startVideoTranscode(bool useNvenc) {
+bool ObsMediaOptimizerService::startNextAvailableBackend() {
+    while (m_activeVideoJob.backendIndex < static_cast<int>(TranscodeBackend::Count)) {
+        if (!m_disabledBackends.contains(m_activeVideoJob.backendIndex)) {
+            startVideoTranscode(static_cast<TranscodeBackend>(m_activeVideoJob.backendIndex));
+            return true;
+        }
+        ++m_activeVideoJob.backendIndex;
+    }
+    return false;
+}
+
+void ObsMediaOptimizerService::startVideoTranscode(TranscodeBackend backend) {
     if (!m_hasActiveVideoJob) return;
     if (m_ffmpegProcess) {
         m_ffmpegProcess->disconnect(this);
@@ -483,39 +565,160 @@ void ObsMediaOptimizerService::startVideoTranscode(bool useNvenc) {
     m_activeVideoJob.stdoutBuffer.clear();
     m_activeVideoJob.stderrBuffer.clear();
     m_activeVideoJob.lastPercent = -1;
+    m_activeVideoJob.startedAt = std::chrono::steady_clock::now();
 
-    QString vf = QStringLiteral("scale=%1:%2:flags=bicubic")
-        .arg(m_activeVideoJob.targetWidth)
-        .arg(m_activeVideoJob.targetHeight);
-    if (m_activeVideoJob.capFpsTo60) {
-        vf += QStringLiteral(",fps=60");
-    }
+    const int tw = m_activeVideoJob.targetWidth;
+    const int th = m_activeVideoJob.targetHeight;
+    const QString inputPath = QString::fromStdWString(m_activeVideoJob.sourcePath.wstring());
+    const char* backendLabel = "unknown";
 
     QStringList args;
     args << QStringLiteral("-y")
          << QStringLiteral("-hide_banner")
-         << QStringLiteral("-i") << QString::fromStdWString(m_activeVideoJob.sourcePath.wstring())
-         << QStringLiteral("-map") << QStringLiteral("0:v:0")
-         << QStringLiteral("-map") << QStringLiteral("0:a?")
-         << QStringLiteral("-vf") << vf;
+         << QStringLiteral("-nostdin");
 
-    if (useNvenc) {
+    switch (backend) {
+    case TranscodeBackend::CudaNvenc:
+        backendLabel = "cuda+h264_nvenc(p1)";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("cuda")
+             << QStringLiteral("-hwaccel_output_format") << QStringLiteral("cuda")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("scale_cuda=%1:%2:interp_algo=bilinear:format=nv12").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
         args << QStringLiteral("-c:v") << QStringLiteral("h264_nvenc")
-             << QStringLiteral("-preset") << QStringLiteral("p4")
-             << QStringLiteral("-cq") << QStringLiteral("20")
-             << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p");
-    } else {
-        args << QStringLiteral("-c:v") << QStringLiteral("libx264")
+             << QStringLiteral("-preset") << QStringLiteral("p1")
+             << QStringLiteral("-tune") << QStringLiteral("hq")
+             << QStringLiteral("-rc") << QStringLiteral("vbr")
+             << QStringLiteral("-cq") << QStringLiteral("22");
+        break;
+
+    case TranscodeBackend::NvencAuto:
+        backendLabel = "auto+h264_nvenc(p1)";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("auto")
+             << QStringLiteral("-threads") << QStringLiteral("0")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("scale=%1:%2:flags=fast_bilinear,format=nv12").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
+        args << QStringLiteral("-c:v") << QStringLiteral("h264_nvenc")
+             << QStringLiteral("-preset") << QStringLiteral("p1")
+             << QStringLiteral("-tune") << QStringLiteral("hq")
+             << QStringLiteral("-rc") << QStringLiteral("vbr")
+             << QStringLiteral("-cq") << QStringLiteral("22");
+        break;
+
+    case TranscodeBackend::QsvZeroCopy:
+        backendLabel = "qsv_zerocopy+h264_qsv";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("qsv")
+             << QStringLiteral("-hwaccel_output_format") << QStringLiteral("qsv")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("vpp_qsv=w=%1:h=%2:format=nv12").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
+        args << QStringLiteral("-c:v") << QStringLiteral("h264_qsv")
              << QStringLiteral("-preset") << QStringLiteral("veryfast")
-             << QStringLiteral("-crf") << QStringLiteral("19")
+             << QStringLiteral("-global_quality") << QStringLiteral("22")
+             << QStringLiteral("-async_depth") << QStringLiteral("4");
+        break;
+
+    case TranscodeBackend::QsvAuto:
+        backendLabel = "auto+h264_qsv";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("auto")
+             << QStringLiteral("-threads") << QStringLiteral("0")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("scale=%1:%2:flags=fast_bilinear,format=nv12").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
+        args << QStringLiteral("-c:v") << QStringLiteral("h264_qsv")
+             << QStringLiteral("-preset") << QStringLiteral("veryfast")
+             << QStringLiteral("-global_quality") << QStringLiteral("22")
+             << QStringLiteral("-async_depth") << QStringLiteral("4");
+        break;
+
+    case TranscodeBackend::AmfAuto:
+        backendLabel = "d3d11va+h264_amf";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("d3d11va")
+             << QStringLiteral("-threads") << QStringLiteral("0")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("scale=%1:%2:flags=fast_bilinear,format=nv12").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
+        args << QStringLiteral("-c:v") << QStringLiteral("h264_amf")
+             << QStringLiteral("-quality") << QStringLiteral("speed")
+             << QStringLiteral("-rc") << QStringLiteral("cqp")
+             << QStringLiteral("-qp_i") << QStringLiteral("22")
+             << QStringLiteral("-qp_p") << QStringLiteral("22");
+        break;
+
+    case TranscodeBackend::MfHardware:
+        backendLabel = "d3d11va+h264_mf(hw)";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("d3d11va")
+             << QStringLiteral("-threads") << QStringLiteral("0")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("scale=%1:%2:flags=fast_bilinear,format=nv12").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
+        args << QStringLiteral("-c:v") << QStringLiteral("h264_mf")
+             << QStringLiteral("-hw_encoding") << QStringLiteral("1")
+             << QStringLiteral("-b:v") << QStringLiteral("10M");
+        break;
+
+    case TranscodeBackend::SoftwareFast:
+    case TranscodeBackend::Count:
+        backendLabel = "libx264(ultrafast)";
+        args << QStringLiteral("-hwaccel") << QStringLiteral("auto")
+             << QStringLiteral("-threads") << QStringLiteral("0")
+             << QStringLiteral("-i") << inputPath
+             << QStringLiteral("-map") << QStringLiteral("0:v:0")
+             << QStringLiteral("-map") << QStringLiteral("0:a?")
+             << QStringLiteral("-vf")
+             << QStringLiteral("scale=%1:%2:flags=fast_bilinear").arg(tw).arg(th);
+        if (m_activeVideoJob.capFpsTo60) {
+            args << QStringLiteral("-r") << QStringLiteral("60");
+        }
+        args << QStringLiteral("-c:v") << QStringLiteral("libx264")
+             << QStringLiteral("-preset") << QStringLiteral("ultrafast")
+             << QStringLiteral("-crf") << QStringLiteral("22")
              << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
-             << QStringLiteral("-threads") << QStringLiteral("4");
+             << QStringLiteral("-threads") << QStringLiteral("0");
+        break;
     }
 
-    args << QStringLiteral("-c:a") << QStringLiteral("aac")
-         << QStringLiteral("-b:a") << QStringLiteral("192k")
-         << QStringLiteral("-movflags") << QStringLiteral("+faststart")
-         << QStringLiteral("-progress") << QStringLiteral("pipe:1")
+    if (m_activeVideoJob.canCopyAudio && !m_activeVideoJob.retriedAudioEncode) {
+        args << QStringLiteral("-c:a") << QStringLiteral("copy");
+    } else {
+        args << QStringLiteral("-c:a") << QStringLiteral("aac")
+             << QStringLiteral("-b:a") << QStringLiteral("192k");
+    }
+
+    // Local disk playback seeks to the MP4 moov atom in <0.1 ms; omitting +faststart
+    // avoids reading and rewriting hundreds of megabytes at 99% completion.
+    args << QStringLiteral("-progress") << QStringLiteral("pipe:1")
          << QStringLiteral("-nostats")
          << m_activeVideoJob.tempFilePath;
 
@@ -527,11 +730,11 @@ void ObsMediaOptimizerService::startVideoTranscode(bool useNvenc) {
     connect(m_ffmpegProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this](int exitCode, QProcess::ExitStatus) { handleProcessFinished(exitCode); });
 
-    LOG_INFO("OBS optimizer: transcoding video #{} {}x{} -> {}x{} using {}...",
+    LOG_INFO("OBS optimizer: transcoding video #{} {}x{} -> {}x{} using {} (audioCopy={})...",
              m_activeVideoJob.sourceId,
              m_activeVideoJob.sourceWidth, m_activeVideoJob.sourceHeight,
-             m_activeVideoJob.targetWidth, m_activeVideoJob.targetHeight,
-             useNvenc ? "h264_nvenc" : "libx264");
+             tw, th, backendLabel,
+             m_activeVideoJob.canCopyAudio && !m_activeVideoJob.retriedAudioEncode);
     m_ffmpegProcess->start(ObsYouTubeService::findFfmpegExecutable(), args);
 }
 
@@ -596,6 +799,7 @@ void ObsMediaOptimizerService::handleProcessFinished(int exitCode) {
             LOG_INFO("OBS optimizer: video #{} ({}x{} {}@{}fps) already optimal for FullHD; skipped.",
                      m_activeVideoJob.sourceId, effW, effH,
                      info.codec.toUtf8().constData(), info.fps);
+            recordOptimalVideoKey(m_activeVideoJob.cacheKey);
             const uint64_t id = m_activeVideoJob.sourceId;
             finishActiveVideoJob();
             emit optimizationSkipped(id);
@@ -610,10 +814,17 @@ void ObsMediaOptimizerService::handleProcessFinished(int exitCode) {
         m_activeVideoJob.sourceFps = info.fps;
         m_activeVideoJob.durationMs = info.durationMs;
         m_activeVideoJob.capFpsTo60 = fpsExceeded;
+        m_activeVideoJob.canCopyAudio = !info.hasAudio || isMp4StreamCopyAudioSafe(info.audioCodec);
+        m_activeVideoJob.retriedAudioEncode = false;
+        m_activeVideoJob.backendIndex = 0;
 
         emit progressChanged(m_activeVideoJob.sourceId, 1, QStringLiteral("1080p 1%"));
-        m_activeVideoJob.triedSoftwareFallback = !g_tryNvenc;
-        startVideoTranscode(g_tryNvenc);
+        if (!startNextAvailableBackend()) {
+            const uint64_t id = m_activeVideoJob.sourceId;
+            finishActiveVideoJob();
+            emit optimizationFailed(id, QStringLiteral("Không có bộ mã hoá khả dụng để tối ưu video."));
+            startNextVideoJob();
+        }
         return;
     }
 
@@ -624,8 +835,14 @@ void ObsMediaOptimizerService::handleProcessFinished(int exitCode) {
         if (QFile::rename(m_activeVideoJob.tempFilePath, m_activeVideoJob.targetFilePath)) {
             const uint64_t id = m_activeVideoJob.sourceId;
             const QString outPath = m_activeVideoJob.targetFilePath;
-            LOG_INFO("OBS optimizer: video #{} ready at '{}' ({} bytes).",
-                     id, outPath.toUtf8().constData(), partInfo.size());
+            const double elapsedSec = std::max(
+                0.001,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - m_activeVideoJob.startedAt).count());
+            const double speedX = m_activeVideoJob.durationMs > 0
+                ? (static_cast<double>(m_activeVideoJob.durationMs) / 1000.0) / elapsedSec
+                : 0.0;
+            LOG_INFO("OBS optimizer: video #{} ready at '{}' ({} bytes) in {:.2f}s ({:.2f}x realtime).",
+                     id, outPath.toUtf8().constData(), partInfo.size(), elapsedSec, speedX);
             finishActiveVideoJob();
             emit optimizedReady(id, outPath);
             startNextVideoJob();
@@ -634,18 +851,53 @@ void ObsMediaOptimizerService::handleProcessFinished(int exitCode) {
     }
 
     QFile::remove(m_activeVideoJob.tempFilePath);
-    if (!m_activeVideoJob.triedSoftwareFallback) {
-        m_activeVideoJob.triedSoftwareFallback = true;
-        g_tryNvenc = false;
-        LOG_WARN("OBS optimizer: NVENC failed for video #{} (exit={}); falling back to libx264.",
-                 m_activeVideoJob.sourceId, exitCode);
-        startVideoTranscode(false);
+    const QString errText = QString::fromUtf8(m_activeVideoJob.stderrBuffer);
+    const auto failedBackend = static_cast<TranscodeBackend>(m_activeVideoJob.backendIndex);
+
+    // If audio stream-copy rejected an unusual bitstream in MP4 muxer, retry the same GPU backend with AAC encode.
+    if (m_activeVideoJob.canCopyAudio && !m_activeVideoJob.retriedAudioEncode &&
+        (errText.contains(QStringLiteral("Could not write header"), Qt::CaseInsensitive) ||
+         errText.contains(QStringLiteral("codec not currently supported in container"), Qt::CaseInsensitive) ||
+         errText.contains(QStringLiteral("Malformed AAC bitstream"), Qt::CaseInsensitive))) {
+        m_activeVideoJob.retriedAudioEncode = true;
+        LOG_WARN("OBS optimizer: audio stream-copy failed for video #{}; retrying same encoder with AAC.",
+                 m_activeVideoJob.sourceId);
+        startVideoTranscode(failedBackend);
+        return;
+    }
+
+    // Permanently disable GPU backends whose hardware/driver is absent on this machine so future jobs skip them in 0 ms.
+    if (failedBackend == TranscodeBackend::CudaNvenc || failedBackend == TranscodeBackend::NvencAuto) {
+        if (errText.contains(QStringLiteral("Driver does not support"), Qt::CaseInsensitive) ||
+            errText.contains(QStringLiteral("Cannot load nvEncodeAPI"), Qt::CaseInsensitive) ||
+            errText.contains(QStringLiteral("No NVENC capable devices"), Qt::CaseInsensitive) ||
+            errText.contains(QStringLiteral("Cannot load nvcuda"), Qt::CaseInsensitive)) {
+            m_disabledBackends.insert(static_cast<int>(TranscodeBackend::CudaNvenc));
+            m_disabledBackends.insert(static_cast<int>(TranscodeBackend::NvencAuto));
+        }
+    } else if (failedBackend == TranscodeBackend::QsvZeroCopy || failedBackend == TranscodeBackend::QsvAuto) {
+        if (errText.contains(QStringLiteral("Error initializing an MFX session"), Qt::CaseInsensitive) ||
+            errText.contains(QStringLiteral("Error creating a MFX session"), Qt::CaseInsensitive) ||
+            errText.contains(QStringLiteral("Selected hardware device"), Qt::CaseInsensitive)) {
+            m_disabledBackends.insert(static_cast<int>(TranscodeBackend::QsvZeroCopy));
+            m_disabledBackends.insert(static_cast<int>(TranscodeBackend::QsvAuto));
+        }
+    } else if (failedBackend == TranscodeBackend::AmfAuto) {
+        m_disabledBackends.insert(static_cast<int>(TranscodeBackend::AmfAuto));
+    } else if (failedBackend == TranscodeBackend::MfHardware) {
+        m_disabledBackends.insert(static_cast<int>(TranscodeBackend::MfHardware));
+    }
+
+    LOG_WARN("OBS optimizer: backend #{} failed for video #{} (exit={}); stepping to next accelerator.",
+             m_activeVideoJob.backendIndex, m_activeVideoJob.sourceId, exitCode);
+    ++m_activeVideoJob.backendIndex;
+    if (startNextAvailableBackend()) {
         return;
     }
 
     LOG_ERROR("OBS optimizer: transcode failed for video #{} (exit={}, size={}): {}",
               m_activeVideoJob.sourceId, exitCode, partInfo.size(),
-              QString::fromUtf8(m_activeVideoJob.stderrBuffer).right(400).toStdString());
+              errText.right(400).toStdString());
     const uint64_t id = m_activeVideoJob.sourceId;
     finishActiveVideoJob();
     emit optimizationFailed(id, QStringLiteral("Không thể tạo bản tối ưu FullHD cho video."));

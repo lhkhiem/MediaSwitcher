@@ -37,6 +37,7 @@ extern "C" {
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QCheckBox>
 #include <QColor>
@@ -70,6 +71,7 @@ extern "C" {
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
 #include <QSizePolicy>
@@ -152,9 +154,17 @@ bool isLiveStreamSource(const ObsCatalogSource& source) {
         (source.type == ObsCatalogSourceType::YouTubeVideo && source.isLiveStream);
 }
 
+bool isYouTubeStreamingOnly(const ObsCatalogSource& source) {
+    return source.type == ObsCatalogSourceType::YouTubeVideo &&
+        !source.isLiveStream &&
+        !source.fastStreamUrl.empty() &&
+        (source.path.empty() || !std::filesystem::is_regular_file(source.path));
+}
+
 bool isYouTubeSourceReady(const ObsCatalogSource& source) {
     if (source.type != ObsCatalogSourceType::YouTubeVideo) return true;
     if (source.isLiveStream) return !source.liveStreamUrl.empty();
+    if (!source.fastStreamUrl.empty()) return true;
     return !source.path.empty() && std::filesystem::is_regular_file(source.path);
 }
 
@@ -318,7 +328,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
             for (const auto& src : m_sourceCatalog->sources()) {
                 if ((src.type == ObsCatalogSourceType::VideoFile || src.type == ObsCatalogSourceType::ImageFile) &&
                     src.optimizedPath.empty() && !src.systemSource) {
-                    scheduleMediaOptimization(src.id, false);
+                    scheduleMediaOptimization(src.id, false, false);
                 }
             }
         }
@@ -774,6 +784,8 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     m_sourceCatalogList->setGridSize(QSize(174, 100));
     m_sourceCatalogList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_sourceCatalogList->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_sourceCatalogList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_sourceCatalogList->setAutoScroll(false);
     m_sourceCatalogList->setStyleSheet(QStringLiteral(
         "QListWidget { background: #15181F; border: 0; }"
         "QListWidget::item { border: 0; padding: 0; margin: 0; background: transparent; }"
@@ -1044,6 +1056,25 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
         }
         showSourceThumbnail(id, image, snapshot, false);
     });
+    connect(m_youtubeService, &ObsYouTubeService::fastStreamReady, this,
+            [this](quint64 sourceId, const QString& title, const QString& streamUrl, qint64) {
+        const uint64_t id = static_cast<uint64_t>(sourceId);
+        m_youtubeErrorText.erase(id);
+        m_youtubeProgressText[id] = localized("Đang lưu đệm...", "Caching...");
+        const auto existing = m_sourceCatalog ? m_sourceCatalog->find(id) : std::nullopt;
+        if (!existing) return;
+        const std::string resolvedName = existing->displayName.empty() && !title.isEmpty()
+            ? title.toUtf8().toStdString()
+            : existing->displayName;
+        m_sourceCatalog->updateYouTube(id, existing->endpoint, resolvedName, existing->maxHeight,
+                                       existing->path, false, {}, streamUrl.toUtf8().toStdString());
+        refreshCatalogUi();
+        if (m_youtubeAutoPlayMainIds.erase(id) > 0) {
+            promoteSourceDirectlyToMain(id, "YouTube Fast Main");
+        } else if (m_previewSourceId == id || m_previewSourceId == 0) {
+            if (const auto updated = m_sourceCatalog->find(id)) stagePreviewSource(*updated);
+        }
+    });
     connect(m_youtubeService, &ObsYouTubeService::vodReady, this,
             [this](quint64 sourceId, const QString& title, const QString& cachedFilePath, qint64) {
         const uint64_t id = static_cast<uint64_t>(sourceId);
@@ -1056,7 +1087,8 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
             : existing->displayName;
         const std::filesystem::path localPath(cachedFilePath.toStdWString());
         m_sourceCatalog->updateYouTube(id, existing->endpoint, resolvedName, existing->maxHeight,
-                                       localPath, false, {});
+                                       localPath, false, {}, {});
+        removePausedRuntime(id);
         if (!m_sourceThumbnails.contains(id)) {
             ObsThumbnailService::instance().request(id, localPath, ObsCatalogSourceType::YouTubeVideo);
         }
@@ -1064,7 +1096,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
         refreshCatalogUi();
         if (m_youtubeAutoPlayMainIds.erase(id) > 0) {
             promoteSourceDirectlyToMain(id, "YouTube Main");
-        } else if (m_previewSourceId == id || m_previewSourceId == 0) {
+        } else if (!isSourceLiveOnOutput(id) && (m_previewSourceId == id || m_previewSourceId == 0)) {
             if (const auto updated = m_sourceCatalog->find(id)) stagePreviewSource(*updated);
         }
     });
@@ -1209,13 +1241,22 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
         updatePanel(m_preview, QStringLiteral("PVW"));
         if (m_layoutMode == LayoutMode::Triple) {
             commitPendingZoneSwaps();
-            for (const auto& zone : m_tripleZones) {
+            for (int z = 0; z < 3; ++z) {
+                const auto& zone = m_tripleZones[static_cast<size_t>(z)];
                 if (zone.sourceId != 0 && zone.activeBackend && zone.activeBackend->isOpen() &&
-                    zone.activeBackend->isLiveInput() && zone.activeBackend->hasVideoFrame() &&
+                    (zone.activeBackend->isLiveInput() || !zone.activeBackend->supportsTransport()) &&
+                    zone.activeBackend->hasVideoFrame() &&
                     !m_sourceThumbnails.contains(zone.sourceId)) {
                     const QImage frame = captureBackendStill(*zone.activeBackend);
                     if (!frame.isNull()) {
-                        showSourceThumbnail(zone.sourceId, frame, {zone.sourceId, 0, 0, false, true}, true);
+                        showSourceThumbnail(zone.sourceId, frame, {zone.sourceId, 0, 0, zone.looping, true}, true);
+                    }
+                }
+                if (zone.sourceId != 0 && zone.activeBackend && !zone.activeBackend->supportsTransport() &&
+                    zone.activeBackend->hasEnded() && zone.looping && !(m_playlistMode && z == 1)) {
+                    const auto src = m_sourceCatalog ? m_sourceCatalog->find(zone.sourceId) : std::nullopt;
+                    if (src && isVideoOrYouTubeVod(*src) && isYouTubeSourceReady(*src)) {
+                        reopenCatalogSourceInOutputs(zone.sourceId, true);
                     }
                 }
             }
@@ -1229,6 +1270,14 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
             updatePanel(m_program, QStringLiteral("PGM"));
             rememberProgramSnapshot(captureProgramSnapshot());
             finishFadeIfComplete();
+            if (!m_playlistMode && !m_fadeActive && m_programSourceId != 0 && m_program.backend &&
+                !m_program.backend->supportsTransport() && m_program.backend->hasEnded() &&
+                m_program.backend->isLooping()) {
+                const auto src = m_sourceCatalog ? m_sourceCatalog->find(m_programSourceId) : std::nullopt;
+                if (src && isVideoOrYouTubeVod(*src) && isYouTubeSourceReady(*src)) {
+                    reopenCatalogSourceInOutputs(m_programSourceId, true);
+                }
+            }
             const bool autoAdvance = m_playlist->isAutoNext() || m_playlist->isLooping();
             if (m_playlistMode && !m_fadeActive && !m_playlist->empty() && autoAdvance && m_program.backend &&
                 m_program.backend->hasEnded()) {
@@ -1577,11 +1626,15 @@ bool ObsDualMediaTestWindow::runYouTubeSmokeTest() {
 
     const QString ytDlpExe = ObsYouTubeService::findYtDlpExecutable();
     const QString ffmpegExe = ObsYouTubeService::findFfmpegExecutable();
-    const bool toolsFound = !ytDlpExe.isEmpty() && QFileInfo::exists(ytDlpExe) &&
+    const QString pyExe = ObsYouTubeService::findPythonWorkerExecutable();
+    const QString workerPy = ObsYouTubeService::findWorkerScriptPath();
+    const bool toolsFound = (!ytDlpExe.isEmpty() || (!pyExe.isEmpty() && !workerPy.isEmpty())) &&
         !ffmpegExe.isEmpty() && QFileInfo::exists(ffmpegExe);
     const bool urlCheck = ObsYouTubeService::isValidYouTubeUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ")) &&
         ObsYouTubeService::extractVideoId(QStringLiteral("https://youtu.be/dQw4w9WgXcQ")) == QStringLiteral("dQw4w9WgXcQ") &&
         ObsYouTubeService::extractVideoId(QStringLiteral("https://www.youtube.com/live/abcDEF12345")) == QStringLiteral("abcDEF12345") &&
+        ObsYouTubeService::normalizeYouTubeUrl(QStringLiteral("https://www.youtube.com/watch?v=9reHHKjehtI&list=RD9reHHKjehtI&start_radio=1")) ==
+            QStringLiteral("https://www.youtube.com/watch?v=9reHHKjehtI") &&
         !ObsYouTubeService::isValidYouTubeUrl(QStringLiteral("https://example.com/video.mp4"));
     if (!toolsFound || !urlCheck) {
         LOG_ERROR("OBS YouTube smoke: toolsFound={} urlCheck={} ytDlp='{}' ffmpeg='{}'.",
@@ -1669,6 +1722,16 @@ bool ObsDualMediaTestWindow::runYouTubeSmokeTest() {
             m_tripleZones[1].activeBackend->isLiveInput();
     }
 
+    const uint64_t fastStreamId = m_sourceCatalog->addYouTube(
+        "https://www.youtube.com/watch?v=smokeFastStream",
+        "YouTube Fast Stream Smoke", 1080, {}, false, {},
+        "http://127.0.0.1:9/stream/smokeFastStream_1080p.mkv");
+    const auto fastStreamSrc = m_sourceCatalog->find(fastStreamId);
+    const bool fastStreamMetaOk = fastStreamSrc &&
+        isYouTubeSourceReady(*fastStreamSrc) &&
+        isYouTubeStreamingOnly(*fastStreamSrc) &&
+        !obsCatalogSourceHasTimeline(*fastStreamSrc);
+
     // Release OBS decoders before deleting temp file.
     if (m_program.backend) m_program.backend->close();
     if (m_preview.backend) m_preview.backend->close();
@@ -1677,9 +1740,9 @@ bool ObsDualMediaTestWindow::runYouTubeSmokeTest() {
     }
     std::filesystem::remove(sampleMp4, ec);
 
-    LOG_INFO("OBS YouTube smoke: toolsFound={} urlCheck={} singlePromoted={} tripleMainPromoted={} liveMetaOk={} tripleLivePromoted={}.",
-             toolsFound, urlCheck, singlePromoted, tripleMainPromoted, liveMetaOk, tripleLivePromoted);
-    return toolsFound && urlCheck && singlePromoted && tripleMainPromoted && liveMetaOk && tripleLivePromoted;
+    LOG_INFO("OBS YouTube smoke: toolsFound={} urlCheck={} singlePromoted={} tripleMainPromoted={} liveMetaOk={} tripleLivePromoted={} fastStreamMetaOk={}.",
+             toolsFound, urlCheck, singlePromoted, tripleMainPromoted, liveMetaOk, tripleLivePromoted, fastStreamMetaOk);
+    return toolsFound && urlCheck && singlePromoted && tripleMainPromoted && liveMetaOk && tripleLivePromoted && fastStreamMetaOk;
 }
 
 bool ObsDualMediaTestWindow::runOptimizeSmokeTest() {
@@ -3034,9 +3097,9 @@ void ObsDualMediaTestWindow::stagePreviewSnapshot(const PlaybackSnapshot& snapsh
         preloaded = true;
         LOG_INFO("OBS app: Restored paused runtime for PVW source #{} at {} ms without seeking.",
                  source->id, snapshot.positionMs);
-    } else if (isLiveStreamSource(*source) && isSourceLiveOnOutput(source->id)) {
+    } else if ((isLiveStreamSource(*source) || isYouTubeStreamingOnly(*source)) && isSourceLiveOnOutput(source->id)) {
         if (m_preview.videoStack) m_preview.videoStack->setCurrentWidget(m_preview.stagedFrameLabel);
-        LOG_INFO("OBS app: Live source #{} is already live on output; showing captured frame on PVW without duplicate connection.",
+        LOG_INFO("OBS app: Live/streaming source #{} is already live on output; showing captured frame on PVW without duplicate connection.",
                  source->id);
     } else {
         preloaded = openStagedPreview(false);
@@ -3095,7 +3158,7 @@ bool ObsDualMediaTestWindow::openStagedPreview(bool play) {
     const auto source = m_sourceCatalog->find(m_stagedPreviewSnapshot.sourceId);
     if (!source || !isYouTubeSourceReady(*source)) return false;
 
-    const bool isLive = isLiveStreamSource(*source);
+    const bool isLive = isLiveStreamSource(*source) || isYouTubeStreamingOnly(*source);
     const bool activePreview = play || isLive;
     m_preview.backend->setRenderMode(ObsRenderMode::AspectFit);
     m_preview.backend->setAudioOutputEnabled(false);
@@ -3856,9 +3919,12 @@ void ObsDualMediaTestWindow::addCatalogFiles(int sourceTypeFilter) {
     for (const uint64_t id : addedSourceIds) {
         if (const auto source = m_sourceCatalog->find(id)) {
             ObsThumbnailService::instance().request(source->id, source->path, source->type);
-            if (ObsMediaOptimizerService::isOptimizationEnabled()) {
-                scheduleMediaOptimization(source->id, false);
-            }
+        }
+    }
+    if (ObsMediaOptimizerService::isOptimizationEnabled()) {
+        // Push in reverse order so the first selected source (staged on PVW) stays at the head of the priority queue.
+        for (auto it = addedSourceIds.rbegin(); it != addedSourceIds.rend(); ++it) {
+            scheduleMediaOptimization(*it, false, true);
         }
     }
     saveWorkspace();
@@ -3945,6 +4011,31 @@ bool ObsDualMediaTestWindow::promoteSourceDirectlyToMain(uint64_t sourceId, cons
     const auto source = m_sourceCatalog->find(sourceId);
     if (!source || !isYouTubeSourceReady(*source)) return false;
 
+    if (m_layoutMode == LayoutMode::Triple) {
+        if (m_previewSourceId != sourceId || !m_preview.backend || !m_preview.backend->isOpen()) {
+            // Stage cue metadata without opening a duplicate decoder on PVW; promotePreviewToZone
+            // opens a single background pendingBackend directly for Zone 1 (Main).
+            if (m_preview.backend && m_preview.backend->isOpen() && m_previewSourceId != sourceId) {
+                if (m_preview.backend->supportsTransport()) {
+                    m_preview.backend->pause();
+                    cachePausedRuntime(m_previewSourceId, std::move(m_preview.backend));
+                    m_preview.backend = std::make_unique<ObsPlaybackBackend>(m_context);
+                    m_preview.backend->setAudioOutputEnabled(false);
+                    m_preview.backend->setVolume(m_preview.audioMuted ? 0.0f : m_preview.volume);
+                } else {
+                    m_preview.backend->close();
+                }
+            }
+            m_previewSourceId = sourceId;
+            m_previewTransportStarted = false;
+            m_previewRuntimeMatchesStagedFrame = false;
+            m_stagedPreviewSnapshot = {sourceId, 0, 0, isVideoOrYouTubeVod(*source), true};
+            updateStagedPreviewFrame();
+            refreshCatalogUi();
+            return promotePreviewToZone(1, operation);
+        }
+    }
+
     stagePreviewSource(*source);
     if (m_layoutMode == LayoutMode::Triple) {
         return promotePreviewToZone(1, operation);
@@ -3957,7 +4048,7 @@ void ObsDualMediaTestWindow::addYouTubeSource() {
 
     QDialog dialog(this);
     dialog.setWindowTitle(localized("Thêm video YouTube", "Add YouTube Video"));
-    dialog.setMinimumWidth(460);
+    dialog.setMinimumWidth(480);
 
     auto* layout = new QVBoxLayout(&dialog);
     auto* form = new QFormLayout();
@@ -3972,8 +4063,8 @@ void ObsDualMediaTestWindow::addYouTubeSource() {
     qualityCombo->addItem(QStringLiteral("480p SD (H.264 / MP4)"), 480);
 
     auto* autoPlayMainCheck = new QCheckBox(
-        localized("Tự động phát lên màn Chính (Main) ngay sau khi tải/kết nối xong",
-                  "Automatically play on Main screen once ready"),
+        localized("Tự động phát lên màn Chính (Main) ngay khi sẵn sàng (~1–2s)",
+                  "Automatically play on Main screen once ready (~1–2s)"),
         &dialog);
     autoPlayMainCheck->setChecked(true);
 
@@ -3983,50 +4074,126 @@ void ObsDualMediaTestWindow::addYouTubeSource() {
     layout->addLayout(form);
     layout->addWidget(autoPlayMainCheck);
 
+    auto* prewarmLabel = new QLabel(&dialog);
+    prewarmLabel->setWordWrap(true);
+    prewarmLabel->setStyleSheet(QStringLiteral("color: #6bc4ff; font-size: 11px; font-weight: 600;"));
+    prewarmLabel->hide();
+    layout->addWidget(prewarmLabel);
+
     auto* noteLabel = new QLabel(
-        localized("Video thường sẽ được tải về bộ đệm MP4 cục bộ để phát lặp (Auto-Loop) ổn định trên màn Chính.\n"
-                  "Sự kiện YouTube Live sẽ phát trực tiếp qua luồng HLS.",
-                  "Standard videos are cached as local MP4 for stable Auto-Loop playback on Main.\n"
-                  "YouTube Live streams are resolved directly via HLS."),
+        localized("Hệ thống tự động nạp trước luồng 1080p ngay khi dán link để phát tức thì, đồng thời lưu bộ đệm MP4 dưới nền cho Auto-Loop.",
+                  "Streams are pre-buffered as soon as you paste a URL for near-instant playback while caching local MP4 in the background for Auto-Loop."),
         &dialog);
     noteLabel->setWordWrap(true);
     noteLabel->setStyleSheet(QStringLiteral("color: #9fb1c4; font-size: 11px;"));
     layout->addWidget(noteLabel);
+
+    auto* prewarmTimer = new QTimer(&dialog);
+    prewarmTimer->setSingleShot(true);
+    prewarmTimer->setInterval(120);
+    const auto triggerPrewarm = [this, urlEdit, qualityCombo, prewarmLabel]() {
+        const QString raw = urlEdit->text().trimmed();
+        if (!ObsYouTubeService::isValidYouTubeUrl(raw)) {
+            m_youtubeService->cancelPrewarm();
+            prewarmLabel->hide();
+            return;
+        }
+        prewarmLabel->setStyleSheet(QStringLiteral("color: #6bc4ff; font-size: 11px; font-weight: 600;"));
+        prewarmLabel->setText(localized("⚡ Đang phân tích & nạp trước luồng phát...",
+                                        "⚡ Resolving & pre-buffering stream..."));
+        prewarmLabel->show();
+        m_youtubeService->prewarmUrl(raw, qualityCombo->currentData().toInt(), youtubeCacheDir());
+    };
+    connect(prewarmTimer, &QTimer::timeout, &dialog, triggerPrewarm);
+    connect(urlEdit, &QLineEdit::textChanged, &dialog, [prewarmTimer] { prewarmTimer->start(); });
+    connect(qualityCombo, &QComboBox::currentIndexChanged, &dialog, [prewarmTimer] { prewarmTimer->start(); });
+
+    connect(m_youtubeService, &ObsYouTubeService::prewarmMetadataReady, &dialog,
+            [this, urlEdit, nameEdit, prewarmLabel](const QString& normUrl, const QString& title,
+                                                    qint64, bool isLive, bool fromCache) {
+        if (ObsYouTubeService::normalizeYouTubeUrl(urlEdit->text()) != normUrl) return;
+        if (!title.isEmpty() && nameEdit->text().trimmed().isEmpty()) {
+            nameEdit->setPlaceholderText(title);
+        }
+        if (fromCache) {
+            prewarmLabel->setStyleSheet(QStringLiteral("color: #4cd97b; font-size: 11px; font-weight: 600;"));
+            prewarmLabel->setText(localized("✓ Đã có sẵn trong bộ đệm — bấm OK để phát tức thì!",
+                                            "✓ Ready in local cache — click OK for instant playback!"));
+        } else if (isLive) {
+            prewarmLabel->setStyleSheet(QStringLiteral("color: #4cd97b; font-size: 11px; font-weight: 600;"));
+            prewarmLabel->setText(localized("✓ Đã lấy xong luồng YouTube Live — bấm OK để phát ngay!",
+                                            "✓ YouTube Live stream ready — click OK to play immediately!"));
+        } else {
+            prewarmLabel->setStyleSheet(QStringLiteral("color: #6bc4ff; font-size: 11px; font-weight: 600;"));
+            prewarmLabel->setText(localized(
+                QStringLiteral("⚡ Đang nạp khung hình đầu: %1").arg(title.isEmpty() ? normUrl : title),
+                QStringLiteral("⚡ Buffering first frame: %1").arg(title.isEmpty() ? normUrl : title)));
+        }
+        prewarmLabel->show();
+    });
+    connect(m_youtubeService, &ObsYouTubeService::prewarmStreamReady, &dialog,
+            [this, urlEdit, prewarmLabel](const QString& normUrl) {
+        if (ObsYouTubeService::normalizeYouTubeUrl(urlEdit->text()) != normUrl) return;
+        prewarmLabel->setStyleSheet(QStringLiteral("color: #4cd97b; font-size: 11px; font-weight: 600;"));
+        prewarmLabel->setText(localized("✓ Đã nạp sẵn khung hình đầu — bấm OK để phát ngay lập tức!",
+                                        "✓ First frame buffered — click OK for instant playback!"));
+        prewarmLabel->show();
+    });
+
+    // Auto-fill from system clipboard if operator already copied a YouTube URL before pressing Ctrl+Y.
+    if (const QClipboard* clip = QApplication::clipboard()) {
+        const QString clipText = clip->text().trimmed();
+        if (ObsYouTubeService::isValidYouTubeUrl(clipText)) {
+            urlEdit->setText(clipText);
+            urlEdit->selectAll();
+            triggerPrewarm();
+        }
+    }
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);
 
-    if (dialog.exec() != QDialog::Accepted) return;
+    if (dialog.exec() != QDialog::Accepted) {
+        m_youtubeService->cancelPrewarm();
+        return;
+    }
 
-    const QString url = urlEdit->text().trimmed();
-    if (!ObsYouTubeService::isValidYouTubeUrl(url)) {
+    const QString rawUrl = urlEdit->text().trimmed();
+    if (!ObsYouTubeService::isValidYouTubeUrl(rawUrl)) {
+        m_youtubeService->cancelPrewarm();
         QMessageBox::warning(this, localized("Link YouTube không hợp lệ", "Invalid YouTube URL"),
                              localized("Hãy nhập link YouTube hợp lệ (youtube.com/watch?v=..., youtu.be/..., youtube.com/live/..., hoặc shorts/...).",
                                        "Please enter a valid YouTube URL (youtube.com/watch?v=..., youtu.be/..., youtube.com/live/..., or shorts/...)."));
         return;
     }
 
-    if (ObsYouTubeService::findYtDlpExecutable().isEmpty()) {
-        QMessageBox::warning(this, localized("Thiếu công cụ yt-dlp", "Missing yt-dlp"),
-                             localized("Không tìm thấy yt-dlp.exe trong thư mục tools của ứng dụng.",
-                                       "yt-dlp.exe was not found in the application's tools directory."));
+    if (ObsYouTubeService::findYtDlpExecutable().isEmpty() &&
+        ObsYouTubeService::findPythonWorkerExecutable().isEmpty()) {
+        m_youtubeService->cancelPrewarm();
+        QMessageBox::warning(this, localized("Thiếu công cụ YouTube", "Missing YouTube Resolver"),
+                             localized("Không tìm thấy bộ giải mã YouTube trong thư mục tools của ứng dụng.",
+                                       "YouTube resolver tools were not found in the application's tools directory."));
         return;
     }
 
+    const QString url = ObsYouTubeService::normalizeYouTubeUrl(rawUrl);
     const int maxHeight = qualityCombo->currentData().toInt();
     const QString displayName = nameEdit->text().trimmed();
     const uint64_t id = m_sourceCatalog->addYouTube(
         url.toUtf8().toStdString(),
         displayName.toUtf8().toStdString(),
         maxHeight);
-    if (id == 0) return;
+    if (id == 0) {
+        m_youtubeService->cancelPrewarm();
+        return;
+    }
 
     if (autoPlayMainCheck->isChecked()) {
         m_youtubeAutoPlayMainIds.insert(id);
     }
-    m_youtubeProgressText[id] = localized("Đang xếp hàng...", "Queued...");
+    m_youtubeProgressText[id] = localized("Đang kết nối nhanh...", "Connecting...");
     m_youtubeErrorText.erase(id);
     refreshCatalogUi();
     saveWorkspace();
@@ -4075,13 +4242,14 @@ void ObsDualMediaTestWindow::editYouTubeSource(uint64_t sourceId) {
 
     if (dialog.exec() != QDialog::Accepted) return;
 
-    const QString url = urlEdit->text().trimmed();
-    if (!ObsYouTubeService::isValidYouTubeUrl(url)) {
+    const QString rawUrl = urlEdit->text().trimmed();
+    if (!ObsYouTubeService::isValidYouTubeUrl(rawUrl)) {
         QMessageBox::warning(this, localized("Link YouTube không hợp lệ", "Invalid YouTube URL"),
                              localized("Hãy nhập link YouTube hợp lệ.", "Please enter a valid YouTube URL."));
         return;
     }
 
+    const QString url = ObsYouTubeService::normalizeYouTubeUrl(rawUrl);
     const int maxHeight = qualityCombo->currentData().toInt();
     const QString displayName = nameEdit->text().trimmed();
     const bool urlOrQualityChanged = url.toUtf8().toStdString() != source->endpoint || maxHeight != source->maxHeight;
@@ -4138,6 +4306,12 @@ void ObsDualMediaTestWindow::clearYouTubeCache() {
     QDirIterator it(cacheDirQ, QDir::Files);
     while (it.hasNext()) {
         const QString filePath = it.next();
+        const QString fileName = it.fileName();
+        if (fileName.endsWith(QStringLiteral(".stream.mkv")) ||
+            fileName.contains(QStringLiteral(".remux.")) ||
+            fileName.endsWith(QStringLiteral(".part.mp4"))) {
+            continue;
+        }
         const std::wstring norm = std::filesystem::path(filePath.toStdWString()).lexically_normal().wstring();
         if (protectedPaths.contains(norm)) continue;
         reclaimBytes += it.fileInfo().size();
@@ -4188,10 +4362,11 @@ void ObsDualMediaTestWindow::clearYouTubeCache() {
 
 void ObsDualMediaTestWindow::updateYouTubeTool() {
     if (!m_youtubeService) return;
-    if (ObsYouTubeService::findYtDlpExecutable().isEmpty()) {
+    if (ObsYouTubeService::findYtDlpExecutable().isEmpty() &&
+        ObsYouTubeService::findPythonWorkerExecutable().isEmpty()) {
         QMessageBox::warning(this, localized("Thiếu công cụ yt-dlp", "Missing yt-dlp"),
-                             localized("Không tìm thấy yt-dlp.exe trong thư mục tools của ứng dụng.",
-                                       "yt-dlp.exe was not found in the application's tools directory."));
+                             localized("Không tìm thấy bộ giải mã YouTube trong thư mục tools của ứng dụng.",
+                                       "YouTube resolver tools were not found in the application's tools directory."));
         return;
     }
     m_youtubeService->updateYtDlp();
@@ -4204,13 +4379,13 @@ std::filesystem::path ObsDualMediaTestWindow::mediaOptimizeCacheDir() const {
     return std::filesystem::path(Config::getInstance().getWorkspacePath()) / "cache" / "media";
 }
 
-void ObsDualMediaTestWindow::scheduleMediaOptimization(uint64_t sourceId, bool force) {
+void ObsDualMediaTestWindow::scheduleMediaOptimization(uint64_t sourceId, bool force, bool highPriority) {
     if (!m_mediaOptimizerService || !m_sourceCatalog) return;
     const auto source = m_sourceCatalog->find(sourceId);
     if (!source || source->systemSource) return;
     if (source->type != ObsCatalogSourceType::VideoFile && source->type != ObsCatalogSourceType::ImageFile) return;
     if (!force && !source->optimizedPath.empty() && std::filesystem::is_regular_file(source->optimizedPath)) return;
-    m_mediaOptimizerService->optimizeSource(source->id, source->path, source->type, mediaOptimizeCacheDir(), force);
+    m_mediaOptimizerService->optimizeSource(source->id, source->path, source->type, mediaOptimizeCacheDir(), force, highPriority);
 }
 
 void ObsDualMediaTestWindow::clearMediaOptimizeCache() {
@@ -4238,6 +4413,12 @@ void ObsDualMediaTestWindow::clearMediaOptimizeCache() {
     QDirIterator it(cacheDirQ, QDir::Files);
     while (it.hasNext()) {
         const QString filePath = it.next();
+        const QString fileName = it.fileName();
+        if (fileName.endsWith(QStringLiteral(".stream.mkv")) ||
+            fileName.contains(QStringLiteral(".remux.")) ||
+            fileName.endsWith(QStringLiteral(".part.mp4"))) {
+            continue;
+        }
         const std::wstring norm = std::filesystem::path(filePath.toStdWString()).lexically_normal().wstring();
         if (protectedPaths.contains(norm)) continue;
         reclaimBytes += it.fileInfo().size();
@@ -4903,6 +5084,16 @@ void ObsDualMediaTestWindow::updateSourceTypeFilterCounts() {
 
 void ObsDualMediaTestWindow::refreshCatalogUi() {
     updateSourceTypeFilterCounts();
+    const int savedScrollValue = (m_sourceCatalogList && m_sourceCatalogList->verticalScrollBar())
+        ? m_sourceCatalogList->verticalScrollBar()->value()
+        : 0;
+    uint64_t currentSourceId = 0;
+    if (m_sourceCatalogList && m_sourceCatalogList->currentItem()) {
+        currentSourceId = m_sourceCatalogList->currentItem()->data(Qt::UserRole).toULongLong();
+    }
+
+    m_sourceCatalogList->setUpdatesEnabled(false);
+    const QSignalBlocker catalogBlocker(m_sourceCatalogList);
     m_catalogThumbnailLabels.clear();
     m_catalogTitleLabels.clear();
     m_sourceCatalogList->clear();
@@ -4910,6 +5101,7 @@ void ObsDualMediaTestWindow::refreshCatalogUi() {
     const int thumbnailHeight = m_catalogThumbnailWidth * 9 / 16;
     const QSize itemSize(m_catalogThumbnailWidth + 14, thumbnailHeight + 10);
     const auto& sources = m_sourceCatalog->sources();
+    QListWidgetItem* restoredCurrentItem = nullptr;
     for (size_t index = 0; index < sources.size(); ++index) {
         const auto& source = sources[index];
         if (selectedType >= 0 && selectedType != static_cast<int>(source.type)) continue;
@@ -5107,6 +5299,24 @@ void ObsDualMediaTestWindow::refreshCatalogUi() {
             }
         }
         m_sourceCatalogList->setItemWidget(item, tile);
+        if (currentSourceId != 0 && source.id == currentSourceId) {
+            restoredCurrentItem = item;
+        }
+    }
+    if (restoredCurrentItem) {
+        m_sourceCatalogList->setCurrentItem(restoredCurrentItem, QItemSelectionModel::SelectCurrent);
+    }
+    m_sourceCatalogList->doItemsLayout();
+    if (auto* sb = m_sourceCatalogList->verticalScrollBar()) {
+        sb->setValue(std::clamp(savedScrollValue, sb->minimum(), sb->maximum()));
+    }
+    m_sourceCatalogList->setUpdatesEnabled(true);
+    if (savedScrollValue > 0) {
+        QTimer::singleShot(0, m_sourceCatalogList, [list = m_sourceCatalogList, savedScrollValue] {
+            if (auto* sb = list->verticalScrollBar()) {
+                sb->setValue(std::clamp(savedScrollValue, sb->minimum(), sb->maximum()));
+            }
+        });
     }
 }
 
@@ -5476,7 +5686,7 @@ uint64_t ObsDualMediaTestWindow::appendWorkspaceState(const WorkspaceState& stat
                     : source->path;
                 ObsThumbnailService::instance().request(source->id, thumbPath, source->type);
                 if (ObsMediaOptimizerService::isOptimizationEnabled() && source->optimizedPath.empty()) {
-                    scheduleMediaOptimization(source->id, false);
+                    scheduleMediaOptimization(source->id, false, false);
                 }
             }
         }

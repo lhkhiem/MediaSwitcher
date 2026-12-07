@@ -3,11 +3,13 @@
 #include "engine/obs/ObsSourceCatalog.h"
 
 #include <QObject>
+#include <QSet>
 #include <QSize>
 #include <QString>
 #include <QThreadPool>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -39,7 +41,8 @@ public:
                         const std::filesystem::path& sourcePath,
                         ObsCatalogSourceType type,
                         const std::filesystem::path& cacheDirectory,
-                        bool force = false);
+                        bool force = false,
+                        bool highPriority = true);
     void cancel(uint64_t sourceId);
     void cancelAll();
     bool isBusy(uint64_t sourceId) const;
@@ -53,10 +56,22 @@ signals:
 private:
     enum class VideoStage { Probing, Transcoding };
 
+    enum class TranscodeBackend : int {
+        CudaNvenc = 0,
+        NvencAuto,
+        QsvZeroCopy,
+        QsvAuto,
+        AmfAuto,
+        MfHardware,
+        SoftwareFast,
+        Count
+    };
+
     struct VideoJob {
         uint64_t sourceId{0};
         std::filesystem::path sourcePath;
         std::filesystem::path cacheDirectory;
+        QString cacheKey;
         bool force{false};
         VideoStage stage{VideoStage::Probing};
         QString targetFilePath;
@@ -68,23 +83,30 @@ private:
         double sourceFps{0.0};
         qint64 durationMs{0};
         bool capFpsTo60{false};
-        bool triedSoftwareFallback{false};
+        bool canCopyAudio{false};
+        bool retriedAudioEncode{false};
+        int backendIndex{0};
         int lastPercent{-1};
+        std::chrono::steady_clock::time_point startedAt{};
         QByteArray stdoutBuffer;
         QByteArray stderrBuffer;
         bool cancelled{false};
     };
 
     void startNextVideoJob();
-    void startVideoTranscode(bool useNvenc);
+    bool startNextAvailableBackend();
+    void startVideoTranscode(TranscodeBackend backend);
     void handleProcessOutput();
     void handleProcessFinished(int exitCode);
     void finishActiveVideoJob();
+    void recordOptimalVideoKey(const QString& key);
 
     QThreadPool m_imageWorkers;
     std::deque<VideoJob> m_videoQueue;
     std::unordered_set<uint64_t> m_busySourceIds;
     std::unordered_map<uint64_t, std::shared_ptr<std::atomic_bool>> m_imageCancelFlags;
+    std::unordered_set<int> m_disabledBackends;
+    QSet<QString> m_optimalVideoKeys;
     bool m_hasActiveVideoJob{false};
     VideoJob m_activeVideoJob;
     QProcess* m_ffmpegProcess{nullptr};

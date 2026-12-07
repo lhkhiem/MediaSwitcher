@@ -58,7 +58,9 @@ bool ObsPlaybackBackend::open(const ObsCatalogSource& source, bool startPaused) 
         return open(effectivePath, startPaused);
     }
     if (source.type == ObsCatalogSourceType::YouTubeVideo && !source.isLiveStream) {
-        return open(source.path, startPaused);
+        if (!source.path.empty() && std::filesystem::is_regular_file(source.path)) {
+            return open(source.path, startPaused);
+        }
     }
 
     if (!m_context.isInitialized()) {
@@ -70,6 +72,20 @@ bool ObsPlaybackBackend::open(const ObsCatalogSource& source, bool startPaused) 
     if (!settings) {
         LOG_ERROR("OBS media: Failed to allocate source settings.");
         return false;
+    }
+
+    if (source.type == ObsCatalogSourceType::YouTubeVideo && !source.isLiveStream && !source.fastStreamUrl.empty()) {
+        obs_data_set_bool(settings, "is_local_file", false);
+        obs_data_set_string(settings, "input", source.fastStreamUrl.c_str());
+        obs_data_set_int(settings, "buffering_mb", 1);
+        obs_data_set_int(settings, "reconnect_delay_sec", 1);
+        obs_data_set_bool(settings, "hw_decode", true);
+        obs_data_set_bool(settings, "clear_on_media_end", false);
+        obs_data_set_bool(settings, "restart_on_activate", true);
+        obs_data_set_bool(settings, "close_when_inactive", false);
+        obs_data_set_string(settings, "ffmpeg_options",
+                            "probesize=262144 analyzeduration=200000 fflags=nobuffer");
+        return openConfiguredSource(kSourceType, settings, std::filesystem::path(source.endpoint), false, false, true, false);
     }
 
     if (source.type == ObsCatalogSourceType::YouTubeVideo && source.isLiveStream) {
@@ -86,7 +102,8 @@ bool ObsPlaybackBackend::open(const ObsCatalogSource& source, bool startPaused) 
         obs_data_set_bool(settings, "clear_on_media_end", false);
         obs_data_set_bool(settings, "restart_on_activate", true);
         obs_data_set_bool(settings, "close_when_inactive", false);
-        obs_data_set_string(settings, "ffmpeg_options", "reconnect=1 reconnect_streamed=1 reconnect_delay_max=3");
+        obs_data_set_string(settings, "ffmpeg_options",
+                            "reconnect=1 reconnect_streamed=1 reconnect_delay_max=3 probesize=524288 analyzeduration=400000 fflags=nobuffer");
         return openConfiguredSource(kSourceType, settings, std::filesystem::path(source.endpoint), false, false, true, true);
     }
 

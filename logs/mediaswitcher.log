@@ -1,32 +1,53 @@
-[2026-12-06 13:17:50.343] [info] [5456] Logger initialized successfully.
-[2026-12-06 13:17:50.345] [info] [5456] Starting MediaSwitcher...
-[2026-12-06 13:17:50.373] [info] [5456] Platform: Windows 11 Version 26H2; kernel=10.0.26300; architecture=x86_64; Qt=6.11.1
-[2026-12-06 13:17:50.373] [info] [5456] Initializing workspace at: workspace/
-[2026-12-06 13:17:50.394] [info] [5456] Startup mode: OBS YouTube workflow smoke test
-[2026-12-06 13:17:50.395] [info] [5456] OBS: Validated libobs data directory 'D:\PROJECT\MyProjects\MediaSwitcher\build-obs\obs-runtime-stage\data\libobs'.
-[2026-12-06 13:17:50.395] [info] [5456] OBS: Runtime root: 'D:\PROJECT\MyProjects\MediaSwitcher\build-obs\obs-runtime-stage\'.
-[2026-12-06 13:17:50.395] [info] [5456] OBS: Starting libobs with graphics backend libobs-d3d11.
-[2026-12-06 13:17:50.398] [info] [5456] libobs: CPU Name: 13th Gen Intel(R) Core(TM) i5-13500
-[2026-12-06 13:17:50.398] [info] [5456] libobs: CPU Speed: 2496MHz
-[2026-12-06 13:17:50.398] [info] [5456] libobs: Physical Cores: 14, Logical Cores: 20
-[2026-12-06 13:17:50.398] [info] [5456] libobs: Physical Memory: 16160MB Total, 7119MB Free
-[2026-12-06 13:17:50.398] [info] [5456] libobs: Windows Version: 10.0 Build 26300 (release: 26H2; revision: 9974; 64-bit)
-[2026-12-06 13:17:50.398] [info] [5456] libobs: Running as administrator: false
-[2026-12-06 13:17:50.398] [info] [5456] libobs: Windows 10/11 Gaming Features:
-[2026-12-06 13:17:50.398] [info] [5456] libobs: Game Mode: Probably On (no reg key set)
-[2026-12-06 13:17:50.399] [info] [5456] libobs: Sec. Software Status:
-[2026-12-06 13:17:50.401] [debug] [5456] libobs: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) created
-[2026-12-06 13:17:50.401] [info] [5456] OBS: libobs startup succeeded. Version: 32.1.2.
-[2026-12-06 13:17:50.406] [info] [5456] libobs: ---------------------------------
-[2026-12-06 13:17:50.406] [info] [5456] libobs: Initializing D3D11...
-[2026-12-06 13:17:50.406] [info] [5456] libobs: Available Video Adapters:
-[2026-12-06 13:17:50.435] [info] [5456] libobs: Adapter 0: NVIDIA GeForce RTX 3060
-[2026-12-06 13:17:50.435] [info] [5456] libobs: Dedicated VRAM: 12703498240 (11.8 GiB)
-[2026-12-06 13:17:50.435] [info] [5456] libobs: Shared VRAM:    8472557568 (7.9 GiB)
-[2026-12-06 13:17:50.435] [info] [5456] libobs: PCI ID:         10de:2504
-[2026-12-06 13:17:50.435] [info] [5456] libobs: HAGS Status:    Enabled (Default: No, Driver status: Supported)
-[2026-12-06 13:17:50.436] [info] [5456] libobs: Driver Version: 32.0.15.6094
-[2026-12-06 13:17:50.437] [info] [5456] libobs: output 0:
+[2026-12-07 13:22:01.208] [info] [7460] Logger initialized successfully.
+[2026-12-07 13:22:01.210] [info] [7460] Starting MediaSwitcher...
+[2026-12-07 13:22:01.208] [info] [21500] Logger initialized successfully.
+[2026-12-07 13:22:01.210] [info] [21500] Starting MediaSwitcher...
+[2026-12-07 13:22:01.240] [info] [21500] Platform: Windows 11 Version 26H2; kernel=10.0.26300; architecture=x86_64; Qt=6.11.1
+[2026-12-07 13:22:01.240] [info] [21500] Initializing workspace at: workspace/
+[2026-12-07 13:22:01.240] [info] [7460] Platform: Windows 11 Version 26H2; kernel=10.0.26300; architecture=x86_64; Qt=6.11.1
+[2026-12-07 13:22:01.240] [info] [7460] Initializing workspace at: workspace/
+[2026-12-07 13:22:01.241] [info] [7460] OBS: Validated libobs data directory 'D:\PROJECT\MyProjects\MediaSwitcher\build-obs\obs-runtime-stage\data\libobs'.
+[2026-12-07 13:22:01.241] [info] [7460] OBS: Runtime root: 'D:\PROJECT\MyProjects\MediaSwitcher\build-obs\obs-runtime-stage\'.
+[2026-12-07 13:22:01.241] [info] [7460] OBS: Starting libobs with graphics backend libobs-d3d11.
+[2026-12-07 13:22:01.243] [info] [7460] libobs: CPU Name: 13th Gen Intel(R) Core(TM) i5-13500
+[2026-12-07 13:22:01.243] [info] [7460] libobs: CPU Speed: 2496MHz
+[2026-12-07 13:22:01.243] [info] [7460] libobs: Physical Cores: 14, Logical Cores: 20
+[2026-12-07 13:22:01.243] [info] [7460] libobs: Physical Memory: 16160MB Total, 5995MB Free
+[2026-12-07 13:22:01.243] [info] [7460] libobs: Windows Version: 10.0 Build 26300 (release: 26H2; revision: 9974; 64-bit)
+[2026-12-07 13:22:01.243] [info] [7460] libobs: Running as administrator: false
+[2026-12-07 13:22:01.243] [info] [7460] libobs: Windows 10/11 Gaming Features:
+[2026-12-07 13:22:01.243] [info] [7460] libobs: Game Mode: Probably On (no reg key set)
+[2026-12-07 13:22:01.244] [info] [7460] libobs: Sec. Software Status:
+[2026-12-07 13:22:01.246] [debug] [7460] libobs: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) created
+[2026-12-07 13:22:01.246] [info] [7460] OBS: libobs startup succeeded. Version: 32.1.2.
+[2026-12-07 13:22:01.249] [info] [21500] Startup mode: OBS YouTube workflow smoke test
+[2026-12-07 13:22:01.250] [info] [7460] libobs: ---------------------------------
+[2026-12-07 13:22:01.250] [info] [7460] libobs: Initializing D3D11...
+[2026-12-07 13:22:01.250] [info] [7460] libobs: Available Video Adapters:
+[2026-12-07 13:22:01.250] [info] [21500] OBS: Validated libobs data directory 'D:\PROJECT\MyProjects\MediaSwitcher\build-obs\obs-runtime-stage\data\libobs'.
+[2026-12-07 13:22:01.250] [info] [21500] OBS: Runtime root: 'D:\PROJECT\MyProjects\MediaSwitcher\build-obs\obs-runtime-stage\'.
+[2026-12-07 13:22:01.250] [info] [21500] OBS: Starting libobs with graphics backend libobs-d3d11.
+[2026-12-07 13:22:01.251] [info] [21500] libobs: CPU Name: 13th Gen Intel(R) Core(TM) i5-13500
+[2026-12-07 13:22:01.251] [info] [21500] libobs: CPU Speed: 2496MHz
+[2026-12-07 13:22:01.251] [info] [21500] libobs: Physical Cores: 14, Logical Cores: 20
+[2026-12-07 13:22:01.251] [info] [21500] libobs: Physical Memory: 16160MB Total, 5993MB Free
+[2026-12-07 13:22:01.251] [info] [21500] libobs: Windows Version: 10.0 Build 26300 (release: 26H2; revision: 9974; 64-bit)
+[2026-12-07 13:22:01.251] [info] [21500] libobs: Running as administrator: false
+[2026-12-07 13:22:01.252] [info] [21500] libobs: Windows 10/11 Gaming Features:
+[2026-12-07 13:22:01.252] [info] [21500] libobs: Game Mode: Probably On (no reg key set)
+[2026-12-07 13:22:01.253] [info] [21500] libobs: Sec. Software Status:
+[2026-12-07 13:22:01.255] [debug] [21500] libobs: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) created
+[2026-12-07 13:22:01.255] [info] [21500] OBS: libobs startup succeeded. Version: 32.1.2.
+[2026-12-07 13:22:01.258] [info] [21500] libobs: ---------------------------------
+[2026-12-07 13:22:01.258] [info] [21500] libobs: Initializing D3D11...
+[2026-12-07 13:22:01.258] [info] [21500] libobs: Available Video Adapters:
+[2026-12-07 13:22:01.275] [info] [7460] libobs: Adapter 0: NVIDIA GeForce RTX 3060
+[2026-12-07 13:22:01.275] [info] [7460] libobs: Dedicated VRAM: 12703498240 (11.8 GiB)
+[2026-12-07 13:22:01.275] [info] [7460] libobs: Shared VRAM:    8472557568 (7.9 GiB)
+[2026-12-07 13:22:01.275] [info] [7460] libobs: PCI ID:         10de:2504
+[2026-12-07 13:22:01.275] [info] [7460] libobs: HAGS Status:    Enabled (Default: No, Driver status: Supported)
+[2026-12-07 13:22:01.277] [info] [7460] libobs: Driver Version: 32.0.15.6094
+[2026-12-07 13:22:01.277] [info] [7460] libobs: output 0:
 	    name=VA2215 100Hz
 	    pos={0, 0}
 	    size={1920, 1080}
@@ -41,15 +62,38 @@
 	    dpi=96 (100%)
 	    id=\\?\DISPLAY#VSC623F#5&7340797&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}
 	    alt_id=\\.\DISPLAY1
-[2026-12-06 13:17:50.437] [info] [5456] libobs: Adapter 1: Intel(R) UHD Graphics 770
-[2026-12-06 13:17:50.437] [info] [5456] libobs: Dedicated VRAM: 134217728 (0.1 GiB)
-[2026-12-06 13:17:50.437] [info] [5456] libobs: Shared VRAM:    8472557568 (7.9 GiB)
-[2026-12-06 13:17:50.437] [info] [5456] libobs: PCI ID:         8086:4680
-[2026-12-06 13:17:50.437] [info] [5456] libobs: HAGS Status:    Disabled (Default: No, Driver status: Unsupported)
-[2026-12-06 13:17:50.438] [info] [5456] libobs: Driver Version: 32.0.101.7088
-[2026-12-06 13:17:50.439] [info] [5456] libobs: Loading up D3D11 on adapter NVIDIA GeForce RTX 3060 (0)
-[2026-12-06 13:17:50.567] [info] [5456] libobs: D3D11 loaded successfully, feature level used: b000
-[2026-12-06 13:17:50.567] [info] [5456] libobs: DXGI increase maximum frame latency success
-[2026-12-06 13:17:50.567] [warning] [5456] libobs: Hardware-Accelerated GPU Scheduling enabled on adapter!
-[2026-12-06 13:17:50.567] [debug] [5456] libobs: set_priority: SetGPUThreadPriority failed
-[2026-12-06 13:17:50.567] [info] [5456] libobs: D3D11 GPU priority setup failed (not admin?)
+[2026-12-07 13:22:01.277] [info] [7460] libobs: Adapter 1: Intel(R) UHD Graphics 770
+[2026-12-07 13:22:01.278] [info] [7460] libobs: Dedicated VRAM: 134217728 (0.1 GiB)
+[2026-12-07 13:22:01.278] [info] [7460] libobs: Shared VRAM:    8472557568 (7.9 GiB)
+[2026-12-07 13:22:01.278] [info] [7460] libobs: PCI ID:         8086:4680
+[2026-12-07 13:22:01.278] [info] [7460] libobs: HAGS Status:    Disabled (Default: No, Driver status: Unsupported)
+[2026-12-07 13:22:01.278] [info] [21500] libobs: Adapter 0: NVIDIA GeForce RTX 3060
+[2026-12-07 13:22:01.278] [info] [21500] libobs: Dedicated VRAM: 12703498240 (11.8 GiB)
+[2026-12-07 13:22:01.278] [info] [21500] libobs: Shared VRAM:    8472557568 (7.9 GiB)
+[2026-12-07 13:22:01.278] [info] [21500] libobs: PCI ID:         10de:2504
+[2026-12-07 13:22:01.278] [info] [21500] libobs: HAGS Status:    Enabled (Default: No, Driver status: Supported)
+[2026-12-07 13:22:01.279] [info] [7460] libobs: Driver Version: 32.0.101.7088
+[2026-12-07 13:22:01.279] [info] [21500] libobs: Driver Version: 32.0.15.6094
+[2026-12-07 13:22:01.279] [info] [7460] libobs: Loading up D3D11 on adapter NVIDIA GeForce RTX 3060 (0)
+[2026-12-07 13:22:01.280] [info] [21500] libobs: output 0:
+	    name=VA2215 100Hz
+	    pos={0, 0}
+	    size={1920, 1080}
+	    attached=true
+	    refresh=59
+	    bits_per_color=8
+	    space=RGB_FULL_G22_NONE_P709
+	    primaries=[r=(0.651001, 0.339993), g=(0.319049, 0.622930), b=(0.152992, 0.060977), wp=(0.312698, 0.329100)]
+	    relative_gamut_area=[709=1.042056, P3=0.768174, 2020=0.551113]
+	    sdr_white_nits=80
+	    nit_range=[min=0.000000, max=240.000000, max_full_frame=240.000000]
+	    dpi=96 (100%)
+	    id=\\?\DISPLAY#VSC623F#5&7340797&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}
+	    alt_id=\\.\DISPLAY1
+[2026-12-07 13:22:01.280] [info] [21500] libobs: Adapter 1: Intel(R) UHD Graphics 770
+[2026-12-07 13:22:01.280] [info] [21500] libobs: Dedicated VRAM: 134217728 (0.1 GiB)
+[2026-12-07 13:22:01.280] [info] [21500] libobs: Shared VRAM:    8472557568 (7.9 GiB)
+[2026-12-07 13:22:01.280] [info] [21500] libobs: PCI ID:         8086:4680
+[2026-12-07 13:22:01.280] [info] [21500] libobs: HAGS Status:    Disabled (Default: No, Driver status: Unsupported)
+[2026-12-07 13:22:01.281] [info] [21500] libobs: Driver Version: 32.0.101.7088
+[2026-12-07 13:22:01.281] [info] [21500] libobs: Loading up D3D11 on adapter NVIDIA GeForce RTX 3060 (0)

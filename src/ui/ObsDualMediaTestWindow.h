@@ -226,7 +226,7 @@ private:
     bool promoteSourceDirectlyToMain(uint64_t sourceId, const char* operation);
     std::filesystem::path youtubeCacheDir() const;
     std::filesystem::path mediaOptimizeCacheDir() const;
-    void scheduleMediaOptimization(uint64_t sourceId, bool force = false);
+    void scheduleMediaOptimization(uint64_t sourceId, bool force = false, bool highPriority = true);
     void clearMediaOptimizeCache();
     void cachePausedRuntime(uint64_t sourceId, std::unique_ptr<ObsPlaybackBackend> runtime);
     std::unique_ptr<ObsPlaybackBackend> takePausedRuntime(uint64_t sourceId);

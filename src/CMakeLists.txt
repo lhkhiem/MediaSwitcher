@@ -88,15 +88,37 @@ add_custom_command(TARGET MediaSwitcher POST_BUILD
         "$<TARGET_FILE_DIR:MediaSwitcher>/app_icon.ico"
 )
 
+add_custom_command(TARGET MediaSwitcher POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:MediaSwitcher>/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/tools/yt_worker.py"
+        "$<TARGET_FILE_DIR:MediaSwitcher>/tools/yt_worker.py"
+)
+
 if (EXISTS "${YOUTUBE_TOOLS_ROOT}/yt-dlp.exe" AND EXISTS "${YOUTUBE_TOOLS_ROOT}/ffmpeg.exe")
     add_custom_command(TARGET MediaSwitcher POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:MediaSwitcher>/tools"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${YOUTUBE_TOOLS_ROOT}/yt-dlp.exe"
             "$<TARGET_FILE_DIR:MediaSwitcher>/tools/yt-dlp.exe"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${YOUTUBE_TOOLS_ROOT}/ffmpeg.exe"
             "$<TARGET_FILE_DIR:MediaSwitcher>/tools/ffmpeg.exe"
+    )
+endif()
+
+if (EXISTS "${YOUTUBE_TOOLS_ROOT}/deno.exe")
+    add_custom_command(TARGET MediaSwitcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${YOUTUBE_TOOLS_ROOT}/deno.exe"
+            "$<TARGET_FILE_DIR:MediaSwitcher>/tools/deno.exe"
+    )
+endif()
+
+if (EXISTS "${YOUTUBE_TOOLS_ROOT}/python/python.exe")
+    add_custom_command(TARGET MediaSwitcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${YOUTUBE_TOOLS_ROOT}/python"
+            "$<TARGET_FILE_DIR:MediaSwitcher>/tools/python"
     )
 endif()
 

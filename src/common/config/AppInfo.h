@@ -5,8 +5,8 @@
 namespace AppInfo {
     inline const QString NAME = "MediaSwitcher";
     inline const QString FULL_NAME = "MediaSwitcher Studio";
-    inline const QString VERSION = "1.6.0";
-    inline const QString BUILD_DATE = "2026-12-06";
+    inline const QString VERSION = "1.6.1";
+    inline const QString BUILD_DATE = "2026-12-07";
     
     inline const QString DEVELOPER = "Lê Khiêm";
     inline const QString COMPANY = "lekhiem.io.vn";

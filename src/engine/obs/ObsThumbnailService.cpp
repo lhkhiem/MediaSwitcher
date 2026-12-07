@@ -151,20 +151,9 @@ DecodedThumbnail decodeVideoThumbnail(
     bool posterSeekRequested = false;
     bool fastThumbnailPublished = false;
     const auto startedAt = std::chrono::steady_clock::now();
-    const auto deadline = startedAt + std::chrono::milliseconds(700);
-    while (std::chrono::steady_clock::now() < deadline) {
-        // Prefer the first decoded visible frame. It is normally available in
-        // tens of milliseconds and avoids paying for a seek on every newly
-        // added input. Only skip a black intro after a short grace period.
-        if (!posterSeekRequested &&
-            std::chrono::steady_clock::now() - startedAt >= std::chrono::milliseconds(100)) {
-            const int64_t duration = obs_source_media_get_duration(source);
-            if (duration > 0) {
-                obs_source_media_set_time(source, std::min<int64_t>(500, duration / 10));
-                posterSeekRequested = true;
-            }
-        }
-
+    const auto visibleFrameDeadline = startedAt + std::chrono::milliseconds(700);
+    const auto firstFrameDeadline = startedAt + std::chrono::milliseconds(1500);
+    while (std::chrono::steady_clock::now() < (bestFrame.isNull() ? firstFrameDeadline : visibleFrameDeadline)) {
         const uint32_t sw = std::max(obs_source_get_width(source), obs_source_get_base_width(source));
         const uint32_t sh = std::max(obs_source_get_height(source), obs_source_get_base_height(source));
         if (sw > 0 && sh > 0) {
@@ -184,6 +173,18 @@ DecodedThumbnail decodeVideoThumbnail(
                 fastThumbnailPublished = true;
             }
             if (bestScore >= 12.0) break;
+
+            // Only skip a black intro AFTER frame 0 has actually been decoded.
+            // Seeking at 100 ms before a 4K decoder produces frame 0 aborts the
+            // initial open and forces decoding a full GOP, timing out the poster.
+            if (!posterSeekRequested && !bestFrame.isNull() &&
+                std::chrono::steady_clock::now() - startedAt >= std::chrono::milliseconds(100)) {
+                const int64_t duration = obs_source_media_get_duration(source);
+                if (duration > 0) {
+                    obs_source_media_set_time(source, std::min<int64_t>(500, duration / 10));
+                    posterSeekRequested = true;
+                }
+            }
         }
         QThread::msleep(16);
     }

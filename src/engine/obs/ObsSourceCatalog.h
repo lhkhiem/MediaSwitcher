@@ -25,6 +25,7 @@ struct ObsCatalogSource {
     bool isLiveStream{false};
     int maxHeight{1080};
     std::string liveStreamUrl;
+    std::string fastStreamUrl;
     std::filesystem::path optimizedPath;
 };
 
@@ -40,9 +41,10 @@ public:
     bool updateRtsp(uint64_t id, std::string endpoint, std::string displayName);
     uint64_t addYouTube(std::string endpoint, std::string displayName, int maxHeight = 1080,
                         std::filesystem::path cachedPath = {}, bool isLiveStream = false,
-                        std::string liveStreamUrl = {});
+                        std::string liveStreamUrl = {}, std::string fastStreamUrl = {});
     bool updateYouTube(uint64_t id, std::string endpoint, std::string displayName, int maxHeight,
-                       std::filesystem::path cachedPath, bool isLiveStream, std::string liveStreamUrl);
+                       std::filesystem::path cachedPath, bool isLiveStream, std::string liveStreamUrl,
+                       std::string fastStreamUrl = {});
     bool updateOptimizedPath(uint64_t id, std::filesystem::path optimizedPath);
     uint64_t addSystemBlank(std::string displayName);
     bool relinkLocalFile(uint64_t id, const std::filesystem::path& path);

@@ -73,7 +73,7 @@ bool ObsSourceCatalog::updateRtsp(uint64_t id, std::string endpoint, std::string
 
 uint64_t ObsSourceCatalog::addYouTube(std::string endpoint, std::string displayName, int maxHeight,
                                       std::filesystem::path cachedPath, bool isLiveStream,
-                                      std::string liveStreamUrl) {
+                                      std::string liveStreamUrl, std::string fastStreamUrl) {
     const uint64_t id = replaceFirstBlank(ObsCatalogSourceType::YouTubeVideo, std::move(cachedPath),
                                           std::move(endpoint), std::move(displayName));
     const auto source = std::find_if(m_sources.begin(), m_sources.end(), [id](const ObsCatalogSource& candidate) {
@@ -83,13 +83,14 @@ uint64_t ObsSourceCatalog::addYouTube(std::string endpoint, std::string displayN
         source->isLiveStream = isLiveStream;
         source->maxHeight = maxHeight > 0 ? maxHeight : 1080;
         source->liveStreamUrl = std::move(liveStreamUrl);
+        source->fastStreamUrl = std::move(fastStreamUrl);
     }
     return id;
 }
 
 bool ObsSourceCatalog::updateYouTube(uint64_t id, std::string endpoint, std::string displayName, int maxHeight,
                                        std::filesystem::path cachedPath, bool isLiveStream,
-                                       std::string liveStreamUrl) {
+                                       std::string liveStreamUrl, std::string fastStreamUrl) {
     if (endpoint.empty()) return false;
     const auto source = std::find_if(m_sources.begin(), m_sources.end(), [id](const ObsCatalogSource& candidate) {
         return candidate.id == id;
@@ -103,6 +104,7 @@ bool ObsSourceCatalog::updateYouTube(uint64_t id, std::string endpoint, std::str
     source->path = std::move(cachedPath);
     source->isLiveStream = isLiveStream;
     source->liveStreamUrl = std::move(liveStreamUrl);
+    source->fastStreamUrl = std::move(fastStreamUrl);
     return true;
 }
 

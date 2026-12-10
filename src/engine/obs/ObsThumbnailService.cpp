@@ -59,6 +59,8 @@ QImage renderVideoThumbnailFrame(obs_source_t* source, int maximumWidth, int max
     if (texrender && stage) {
         gs_texrender_reset(texrender);
         if (gs_texrender_begin(texrender, outputWidth, outputHeight)) {
+            const bool previousSrgb = gs_framebuffer_srgb_enabled();
+            gs_enable_framebuffer_srgb(true);
             const vec4 black{};
             gs_clear(GS_CLEAR_COLOR, &black, 0.0f, 0);
             gs_viewport_push();
@@ -71,6 +73,7 @@ QImage renderVideoThumbnailFrame(obs_source_t* source, int maximumWidth, int max
             gs_matrix_pop();
             gs_projection_pop();
             gs_viewport_pop();
+            gs_enable_framebuffer_srgb(previousSrgb);
             gs_texrender_end(texrender);
 
             if (gs_texture_t* texture = gs_texrender_get_texture(texrender)) {
@@ -259,10 +262,9 @@ ObsThumbnailService& ObsThumbnailService::instance() {
 }
 
 ObsThumbnailService::ObsThumbnailService() {
-    // Thumbnail decoders spend most of their lifetime waiting for ffmpeg I/O.
-    // A small bounded fan-out prevents the third/fourth newly added input from
-    // sitting behind two full decoder deadlines.
-    m_workers.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, 3));
+    // Keep background thumbnail decoding bounded to 2 threads so hardware video
+    // decode engines on integrated GPUs are not saturated during bulk imports.
+    m_workers.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, 2));
     m_workers.setExpiryTimeout(10000);
 }
 

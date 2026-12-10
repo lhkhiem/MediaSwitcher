@@ -92,17 +92,8 @@ void AboutDialog::setupUi() {
             .arg(AppInfo::VERSION, AppInfo::BUILD_DATE), this);
     versionLabel->setTextFormat(Qt::PlainText);
     versionLabel->setStyleSheet(QStringLiteral("font-size: 12px; color: #00E5FF; font-weight: bold;"));
-    auto* hintLabel = new QLabel(
-        m_vietnamese
-            ? QStringLiteral("Nội dung được đóng gói từ copyright.txt và chỉ hiển thị trong bản production.")
-            : QStringLiteral("Content packaged from copyright.txt and displayed for production."),
-        this);
-    hintLabel->setTextFormat(Qt::PlainText);
-    hintLabel->setWordWrap(true);
-    hintLabel->setStyleSheet(QStringLiteral("font-size: 11px; color: #AAAAAA;"));
     titleLayout->addWidget(titleLabel);
     titleLayout->addWidget(versionLabel);
-    titleLayout->addWidget(hintLabel);
     headerLayout->addLayout(titleLayout, 1);
     mainLayout->addLayout(headerLayout);
 

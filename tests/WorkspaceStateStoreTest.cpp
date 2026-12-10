@@ -200,13 +200,22 @@ int main(int argc, char* argv[]) {
                      ytLiveUpdated->liveStreamUrl == "https://manifest.example/live.m3u8",
                  "YouTube Live không được đánh dấu đúng hoặc không tắt timeline.")) return 1;
 
-    // Kiểm thử hoạt động của ObsPlaylist: thêm, điều hướng, lặp, xoá và di chuyển
+    // Kiểm thử hoạt động của ObsPlaylist: thêm, điều hướng, nhảy thẳng, lặp, xoá và di chuyển
     ObsPlaylist playlist;
     if (!require(playlist.empty() && playlist.size() == 0, "Playlist mới khởi tạo phải rỗng.")) return 1;
+    if (!require(!playlist.setCurrentIndex(0), "setCurrentIndex trên playlist rỗng phải trả về false.")) return 1;
     playlist.addSource(101);
     playlist.addSource(102);
     playlist.addSource(103);
     if (!require(playlist.size() == 3 && playlist.currentSourceId() == 101, "Playlist không thêm đúng 3 source.")) return 1;
+    if (!require(playlist.setCurrentIndex(2) && playlist.currentIndex() == 2 && playlist.currentSourceId() == 103,
+                 "setCurrentIndex(2) không nhảy đúng tới source thứ 3.")) return 1;
+    if (!require(!playlist.setCurrentIndex(3) && playlist.currentIndex() == 2,
+                 "setCurrentIndex ngoài phạm vi phải trả về false và giữ nguyên vị trí.")) return 1;
+    if (!require(playlist.setCurrentIndex(0) && playlist.currentIndex() == 0 && playlist.currentSourceId() == 101,
+                 "setCurrentIndex(0) không nhảy đúng về source đầu.")) return 1;
+    if (!require(playlist.setCurrentIndex(0) && playlist.currentIndex() == 0,
+                 "setCurrentIndex tới chính vị trí hiện tại phải thành công.")) return 1;
     if (!require(playlist.advance() && playlist.currentSourceId() == 102, "Playlist không chuyển tiếp đến source thứ 2.")) return 1;
     if (!require(playlist.advance() && playlist.currentSourceId() == 103, "Playlist không chuyển tiếp đến source thứ 3.")) return 1;
     playlist.setLoop(false);

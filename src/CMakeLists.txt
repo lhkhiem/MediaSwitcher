@@ -116,7 +116,7 @@ endif()
 
 if (EXISTS "${YOUTUBE_TOOLS_ROOT}/python/python.exe")
     add_custom_command(TARGET MediaSwitcher POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
             "${YOUTUBE_TOOLS_ROOT}/python"
             "$<TARGET_FILE_DIR:MediaSwitcher>/tools/python"
     )

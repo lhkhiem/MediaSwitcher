@@ -316,17 +316,17 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
 
     m_inputMenu->addSeparator();
     QAction* autoOptimizeAction = m_inputMenu->addAction(
-        localized("Tự động tối ưu ảnh/video > FullHD (1080p)", "Auto-optimize large media > FullHD (1080p)"));
+        localized("Tự động tối ưu ảnh lớn > FullHD (1080p)", "Auto-optimize large images > FullHD (1080p)"));
     autoOptimizeAction->setCheckable(true);
     autoOptimizeAction->setChecked(ObsMediaOptimizerService::isOptimizationEnabled());
     bindLocalizedProperty(autoOptimizeAction, "text",
-                          "Tự động tối ưu ảnh/video > FullHD (1080p)",
-                          "Auto-optimize large media > FullHD (1080p)");
+                          "Tự động tối ưu ảnh lớn > FullHD (1080p)",
+                          "Auto-optimize large images > FullHD (1080p)");
     connect(autoOptimizeAction, &QAction::toggled, this, [this](bool enabled) {
         ObsMediaOptimizerService::setOptimizationEnabled(enabled);
         if (enabled && m_sourceCatalog) {
             for (const auto& src : m_sourceCatalog->sources()) {
-                if ((src.type == ObsCatalogSourceType::VideoFile || src.type == ObsCatalogSourceType::ImageFile) &&
+                if (src.type == ObsCatalogSourceType::ImageFile &&
                     src.optimizedPath.empty() && !src.systemSource) {
                     scheduleMediaOptimization(src.id, false, false);
                 }
@@ -452,7 +452,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     auto* switcherLayout = new QHBoxLayout(m_switcherArea);
     switcherLayout->setContentsMargins(0, 0, 0, 0);
     switcherLayout->setSpacing(8);
-    m_previewPanel = createPanel(m_preview, QStringLiteral("PREVIEW (PVW) - PAUSED"), QStringLiteral("#1d4552"));
+    m_previewPanel = createPanel(m_preview, QStringLiteral("PREVIEW (PVW) - PAUSED"), QStringLiteral("#185434"));
     m_programPanel = createPanel(m_program, QStringLiteral("PROGRAM (PGM) - LIVE AUDIO"), QStringLiteral("#482a32"));
     switcherLayout->addWidget(m_previewPanel, 1);
     auto* transitionWidget = new QWidget(this);
@@ -687,6 +687,17 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     bindLocalizedProperty(m_playlistNextButton, "toolTip", "Mục Playlist tiếp theo", "Next Playlist item");
     bindLocalizedProperty(m_playlistNextButton, "accessibleName", "Mục Playlist tiếp theo", "Next Playlist item");
     m_playlistNextButton->setEnabled(false);
+    m_playlistJumpButton = new QPushButton(QStringLiteral("▾"), m_inputToolbarWidget);
+    m_playlistJumpButton->setFixedSize(28, 30);
+    m_playlistJumpButton->setToolTip(QStringLiteral("Quick Jump Playlist"));
+    m_playlistJumpButton->setAccessibleName(QStringLiteral("Quick Jump Playlist"));
+    bindLocalizedProperty(m_playlistJumpButton, "toolTip",
+                          "Chọn nhanh mục cần phát trong danh sách",
+                          "Quick jump to a playlist item");
+    bindLocalizedProperty(m_playlistJumpButton, "accessibleName",
+                          "Chọn nhanh mục cần phát trong danh sách",
+                          "Quick jump to a playlist item");
+    m_playlistJumpButton->setEnabled(false);
     auto* playlistTransport = new QWidget(m_inputToolbarWidget);
     playlistTransport->setObjectName(QStringLiteral("playlistTransport"));
     playlistTransport->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -696,6 +707,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     playlistTransportLayout->addWidget(m_playlistPreviousButton);
     playlistTransportLayout->addWidget(m_openPlaylistButton);
     playlistTransportLayout->addWidget(m_playlistNextButton);
+    playlistTransportLayout->addWidget(m_playlistJumpButton);
     m_typeLabel = new QLabel(QStringLiteral("Type"), m_inputToolbarWidget);
     bindLocalizedProperty(m_typeLabel, "text", "Loại", "Type");
     m_typeLabel->setStyleSheet(QStringLiteral("color: #b8c5ce; border: 0;"));
@@ -856,6 +868,16 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     m_openPlaylistButton->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_openPlaylistButton, &QPushButton::customContextMenuRequested, this, [this](const QPoint& pos) {
         QMenu menu(this);
+        if (!m_playlist->empty()) {
+            QMenu* jumpMenu = menu.addMenu(localized("Nhảy tới mục...", "Jump to Item..."));
+            jumpMenu->setStyleSheet(QStringLiteral(
+                "QMenu { background: #20272e; color: #eef3f6; border: 1px solid #52616e; menu-scrollable: 1; }"
+                "QMenu::item { padding: 7px 26px 7px 14px; }"
+                "QMenu::item:selected { background: #1f6b84; }"
+                "QMenu::item:disabled { color: #7f919e; }"));
+            populatePlaylistJumpMenu(*jumpMenu, false);
+            menu.addSeparator();
+        }
         QAction* editAction = menu.addAction(localized("Quản lý danh sách phát (Playlist)...", "Manage Playlist..."));
         connect(editAction, &QAction::triggered, this, &ObsDualMediaTestWindow::showPlaylistManager);
 
@@ -904,6 +926,7 @@ ObsDualMediaTestWindow::ObsDualMediaTestWindow(ObsContext& context, const std::f
     connect(m_playlistNextButton, &QPushButton::clicked, this, [this] {
         navigatePlaylist(true, "Next");
     });
+    connect(m_playlistJumpButton, &QPushButton::clicked, this, &ObsDualMediaTestWindow::showPlaylistQuickJumpMenu);
     connect(m_catalogThumbnailSize, &QComboBox::currentIndexChanged, this, [this](int) {
         setCatalogThumbnailSize(m_catalogThumbnailSize->currentData().toInt());
     });
@@ -1591,7 +1614,32 @@ bool ObsDualMediaTestWindow::runRtspSmokeTest() {
         m_program.backend->isAudioOutputEnabled();
 
     setLayoutMode(LayoutMode::Triple);
+    updateMonitorLayout();
+    {
+        QEventLoop loop;
+        QTimer::singleShot(50, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
     QApplication::processEvents();
+    const QRect pvwRect = m_preview.videoContainer ? m_preview.videoContainer->geometry() : QRect();
+    const QRect pgmRect = m_program.videoContainer ? m_program.videoContainer->geometry() : QRect();
+    const QSize pvwPanelSize = m_previewPanel ? m_previewPanel->size() : QSize();
+    const QSize pgmPanelSize = m_programPanel ? m_programPanel->size() : QSize();
+    const auto isSixteenByNine = [](const QSize& size) {
+        return size.height() > 0 &&
+            std::abs(static_cast<double>(size.width()) / size.height() - 16.0 / 9.0) <= 0.03;
+    };
+    const int pgmBottomGap = pgmPanelSize.height() - (pgmRect.y() + pgmRect.height());
+    const bool tripleLayoutOk =
+        pgmRect.y() == pvwRect.y() &&
+        pgmRect.height() == pvwRect.height() + 41 &&
+        pgmBottomGap == 5 &&
+        isSixteenByNine(pvwRect.size()) &&
+        isSixteenByNine(pgmRect.size());
+    LOG_INFO("OBS RTSP smoke: triple layout PVW={}x{}@y={} (panel {}x{}) PGM={}x{}@y={} (panel {}x{}, bottomGap={}) ok={}.",
+             pvwRect.width(), pvwRect.height(), pvwRect.y(), pvwPanelSize.width(), pvwPanelSize.height(),
+             pgmRect.width(), pgmRect.height(), pgmRect.y(), pgmPanelSize.width(), pgmPanelSize.height(),
+             pgmBottomGap, tripleLayoutOk);
 
     const auto tripleSource = m_sourceCatalog->find(rtspId);
     if (!tripleSource) return false;
@@ -1613,9 +1661,9 @@ bool ObsDualMediaTestWindow::runRtspSmokeTest() {
         m_tripleZones[1].activeBackend->nativeSource() != triplePreviewNative &&
         m_tripleZones[1].activeBackend->mediaPath() == std::filesystem::path("rtsps://127.0.0.1:8555/smoke-test-2");
 
-    LOG_INFO("OBS RTSP smoke: previewLive={} singlePromoted={} triplePromoted={} retriedInTriple={}.",
-             previewLiveOk, singlePromoted, triplePromoted, retriedInTriple);
-    return previewLiveOk && singlePromoted && triplePromoted && retriedInTriple;
+    LOG_INFO("OBS RTSP smoke: previewLive={} singlePromoted={} tripleLayout={} triplePromoted={} retriedInTriple={}.",
+             previewLiveOk, singlePromoted, tripleLayoutOk, triplePromoted, retriedInTriple);
+    return previewLiveOk && singlePromoted && tripleLayoutOk && triplePromoted && retriedInTriple;
 }
 
 bool ObsDualMediaTestWindow::runYouTubeSmokeTest() {
@@ -2559,18 +2607,23 @@ void ObsDualMediaTestWindow::updateMonitorLayout() {
     updateInputToolbarPresentation();
     updateTripleDeckPresentation();
 
+    constexpr int kPanelHorizontalMargins = 10; // createPanel() 5 px margin per side
+    constexpr int kPanelChromeWithFooter = 82;  // 5 + 26 + 5 + 5 + 36 + 5
+    constexpr int kPanelChromeNoFooter = 41;    // 5 + 26 + 5 + 5
+    constexpr int kFooterHeightDelta = kPanelChromeWithFooter - kPanelChromeNoFooter;
+
+    const bool tripleMode = (m_layoutMode == LayoutMode::Triple);
+    if (m_program.controlsWidget) {
+        m_program.controlsWidget->setVisible(!tripleMode);
+    }
+
     const int transitionRailWidth = (m_transitionWidget && m_transitionWidget->isVisible()) ? 118 : 0;
     const int horizontalSpacing = 8;
-    const bool compactTripleNoFooter = (m_compactMode && m_layoutMode == LayoutMode::Triple);
-    const int panelChromeHeight = compactTripleNoFooter ? 40 : (m_compactMode ? 68 : 78);
-    if (m_program.controlsWidget) {
-        m_program.controlsWidget->setVisible(m_layoutMode == LayoutMode::Single);
-    }
 
     const int totalWindowH = height();
     constexpr int menuH = 26;
     const int footerH = (m_processMetricsLabel && m_processMetricsLabel->isVisible()) ? 30 : 25;
-    const int deckH = (m_layoutMode == LayoutMode::Triple && m_tripleDeckWidget && m_tripleDeckWidget->isVisible())
+    const int deckH = (tripleMode && m_tripleDeckWidget && m_tripleDeckWidget->isVisible())
         ? m_tripleDeckWidget->height()
         : 0;
     const int inputMinH = m_compactMode ? 120 : 110;
@@ -2579,19 +2632,100 @@ void ObsDualMediaTestWindow::updateMonitorLayout() {
     const int maxSwitcherH = std::max(60, totalWindowH - menuH - footerH - deckH - inputMinH - layoutGaps);
 
     const int usableWidth = std::max(0, m_switcherArea->width() - transitionRailWidth - (m_compactMode ? 0 : horizontalSpacing * 2));
-    const int panelWidth = m_compactMode ? usableWidth : (usableWidth / 2);
-    if (panelWidth <= 0) return;
+    if (usableWidth <= 0) return;
 
-    // createPanel() contributes 5 px of horizontal content margin per side.
-    // Base the 16:9 height on the actual video width, not the outer panel.
-    const int videoContentWidth = std::max(1, panelWidth - 10);
-    const int idealVideoH = std::max(1, videoContentWidth * 9 / 16);
-    const int maxVideoH = std::max(40, maxSwitcherH - panelChromeHeight);
-    const int videoHeight = std::min(idealVideoH, maxVideoH);
-    const int switcherHeight = videoHeight + panelChromeHeight;
-    if (!m_compactMode && m_preview.videoContainer && m_preview.videoContainer->height() != videoHeight) m_preview.videoContainer->setFixedHeight(videoHeight);
-    if (m_program.videoContainer && m_program.videoContainer->height() != videoHeight) m_program.videoContainer->setFixedHeight(videoHeight);
-    if (m_switcherArea->height() != switcherHeight) m_switcherArea->setFixedHeight(switcherHeight);
+    int previewVideoHeight = 0;
+    int programVideoHeight = 0;
+    int switcherHeight = 0;
+    int previewStretch = 1;
+    int programStretch = 1;
+
+    if (m_compactMode) {
+        const int pgmChromeH = tripleMode ? kPanelChromeNoFooter : kPanelChromeWithFooter;
+        const int videoContentWidth = std::max(1, usableWidth - kPanelHorizontalMargins);
+        const int idealVideoH = std::max(1, videoContentWidth * 9 / 16);
+        const int maxVideoH = std::max(40, maxSwitcherH - pgmChromeH);
+        programVideoHeight = std::min(idealVideoH, maxVideoH);
+        switcherHeight = programVideoHeight + pgmChromeH;
+    } else if (!tripleMode) {
+        const int panelWidth = usableWidth / 2;
+        if (panelWidth <= 0) return;
+        const int videoContentWidth = std::max(1, panelWidth - kPanelHorizontalMargins);
+        const int idealVideoH = std::max(1, videoContentWidth * 9 / 16);
+        const int maxVideoH = std::max(40, maxSwitcherH - kPanelChromeWithFooter);
+        const int videoHeight = std::min(idealVideoH, maxVideoH);
+        previewVideoHeight = videoHeight;
+        programVideoHeight = videoHeight;
+        switcherHeight = videoHeight + kPanelChromeWithFooter;
+    } else {
+        // In 3-zone mode PVW keeps its 36 px transport footer while PGM hides it.
+        // Give PGM proportionally wider horizontal stretch so both monitors stay flush
+        // at top/bottom (H_pgm = H_pvw + 41) while maintaining exact 16:9 aspect ratio.
+        const int totalVideoW = std::max(2, usableWidth - 2 * kPanelHorizontalMargins);
+        const int idealPvwVideoH = std::max(40, (totalVideoW * 9 / 16 - kFooterHeightDelta) / 2);
+        const int maxPvwVideoH = std::max(40, maxSwitcherH - kPanelChromeWithFooter);
+        previewVideoHeight = std::min(idealPvwVideoH, maxPvwVideoH);
+        switcherHeight = previewVideoHeight + kPanelChromeWithFooter;
+        programVideoHeight = switcherHeight - kPanelChromeNoFooter;
+
+        const int idealPvwPanelW = kPanelHorizontalMargins + std::max(1, previewVideoHeight * 16 / 9);
+        const int idealPgmPanelW = kPanelHorizontalMargins + std::max(1, programVideoHeight * 16 / 9);
+        const int totalIdealW = std::max(1, idealPvwPanelW + idealPgmPanelW);
+        int targetPgmPanelW = usableWidth * idealPgmPanelW / totalIdealW;
+        int targetPvwPanelW = usableWidth - targetPgmPanelW;
+
+        const int minPvwPanelW = std::min(usableWidth / 2, 290);
+        if (targetPvwPanelW < minPvwPanelW) {
+            targetPvwPanelW = minPvwPanelW;
+            targetPgmPanelW = std::max(1, usableWidth - targetPvwPanelW);
+            const int clampedPvwVideoH = std::max(40, std::max(1, targetPvwPanelW - kPanelHorizontalMargins) * 9 / 16);
+            previewVideoHeight = std::min(clampedPvwVideoH, maxPvwVideoH);
+            switcherHeight = previewVideoHeight + kPanelChromeWithFooter;
+            programVideoHeight = switcherHeight - kPanelChromeNoFooter;
+        }
+        previewStretch = std::max(1, targetPvwPanelW);
+        programStretch = std::max(1, targetPgmPanelW);
+    }
+
+    bool layoutChanged = false;
+    if (auto* switcherLayout = qobject_cast<QHBoxLayout*>(m_switcherArea->layout())) {
+        const int pvwIdx = m_previewPanel ? switcherLayout->indexOf(m_previewPanel) : -1;
+        const int pgmIdx = m_programPanel ? switcherLayout->indexOf(m_programPanel) : -1;
+        if (pvwIdx >= 0 && switcherLayout->stretch(pvwIdx) != previewStretch) {
+            switcherLayout->setStretch(pvwIdx, previewStretch);
+            layoutChanged = true;
+        }
+        if (pgmIdx >= 0 && switcherLayout->stretch(pgmIdx) != programStretch) {
+            switcherLayout->setStretch(pgmIdx, programStretch);
+            layoutChanged = true;
+        }
+    }
+
+    const auto applyFixedHeight = [&layoutChanged](QWidget* widget, int targetHeight) {
+        if (!widget) return;
+        if (widget->minimumHeight() != targetHeight || widget->maximumHeight() != targetHeight) {
+            widget->setFixedHeight(targetHeight);
+            layoutChanged = true;
+        }
+    };
+
+    if (!m_compactMode) {
+        applyFixedHeight(m_preview.videoContainer, previewVideoHeight);
+    }
+    applyFixedHeight(m_program.videoContainer, programVideoHeight);
+    applyFixedHeight(m_switcherArea, switcherHeight);
+
+    if (layoutChanged && !m_layoutRefreshQueued) {
+        m_layoutRefreshQueued = true;
+        QTimer::singleShot(0, this, [this] {
+            m_layoutRefreshQueued = false;
+            if (m_closing) return;
+            updateTripleDeckPresentation();
+            resizeDisplay(m_preview);
+            resizeDisplay(m_program);
+            updateStagedPreviewFrame();
+        });
+    }
 }
 
 void ObsDualMediaTestWindow::updateInputToolbarPresentation() {
@@ -2644,6 +2778,9 @@ void ObsDualMediaTestWindow::updateInputToolbarPresentation() {
     }
     if (m_playlistNextButton) {
         m_playlistNextButton->setFixedSize(narrowToolbar ? 26 : 30, narrowToolbar ? 28 : 30);
+    }
+    if (m_playlistJumpButton) {
+        m_playlistJumpButton->setFixedSize(narrowToolbar ? 24 : 28, narrowToolbar ? 28 : 30);
     }
 
     if (compactToolbar) {
@@ -2928,8 +3065,8 @@ void ObsDualMediaTestWindow::updateCopyrightDisplay() {
     m_copyrightButton->setToolTip(
         QStringLiteral("%1\n%2")
             .arg(fullText,
-                 localized("Nhấn để xem hoặc chỉnh sửa thông tin bản quyền.",
-                           "Click to view or edit copyright information.")));
+                 localized("Nhấn để xem thông tin bản quyền.",
+                           "Click to view copyright information.")));
     m_copyrightButton->setAccessibleName(
         localized("Thông tin bản quyền", "Copyright information"));
 }
@@ -4384,6 +4521,9 @@ void ObsDualMediaTestWindow::scheduleMediaOptimization(uint64_t sourceId, bool f
     const auto source = m_sourceCatalog->find(sourceId);
     if (!source || source->systemSource) return;
     if (source->type != ObsCatalogSourceType::VideoFile && source->type != ObsCatalogSourceType::ImageFile) return;
+    // Zero-transcode default: videos decode natively on GPU via D3D11VA and scale on render.
+    // Only auto-optimize oversized still images; keep manual right-click transcode when force=true.
+    if (!force && source->type == ObsCatalogSourceType::VideoFile) return;
     if (!force && !source->optimizedPath.empty() && std::filesystem::is_regular_file(source->optimizedPath)) return;
     m_mediaOptimizerService->optimizeSource(source->id, source->path, source->type, mediaOptimizeCacheDir(), force, highPriority);
 }
@@ -4465,11 +4605,19 @@ void ObsDualMediaTestWindow::clearMediaOptimizeCache() {
 }
 
 void ObsDualMediaTestWindow::cachePausedRuntime(uint64_t sourceId, std::unique_ptr<ObsPlaybackBackend> runtime) {
-    constexpr size_t kMaxPausedSourceRuntimes = 3;
+    constexpr size_t kMaxPausedSourceRuntimes = 1;
     if (sourceId == 0 || !runtime) return;
     if (!runtime->isOpen() || !runtime->supportsTransport()) {
         runtime->close();
         return;
+    }
+    if (obs_source_t* native = runtime->nativeSource()) {
+        const uint32_t w = std::max(obs_source_get_width(native), obs_source_get_base_width(native));
+        const uint32_t h = std::max(obs_source_get_height(native), obs_source_get_base_height(native));
+        if (std::max(w, h) > 1920 || std::min(w, h) > 1080) {
+            runtime->close();
+            return;
+        }
     }
     removePausedRuntime(sourceId);
     while (m_pausedRuntimeOrder.size() >= kMaxPausedSourceRuntimes) {
@@ -5051,6 +5199,93 @@ bool ObsDualMediaTestWindow::navigatePlaylist(bool forward, const char* reason) 
     return activatePlaylistProgram(reason);
 }
 
+bool ObsDualMediaTestWindow::jumpToPlaylistIndex(size_t index, const char* reason) {
+    if (!m_playlist || m_playlist->empty() || (m_layoutMode == LayoutMode::Single && m_fadeActive)) return false;
+    const size_t previousIndex = m_playlist->currentIndex();
+    const bool wasPlaylistMode = m_playlistMode;
+    if (!m_playlist->setCurrentIndex(index)) return false;
+
+    if (!m_playlistMode) {
+        if (m_playlistLoop) m_playlist->setLoop(m_playlistLoop->isChecked());
+        if (m_autoNext) m_playlist->setAutoNext(m_autoNext->isChecked());
+        m_playlistMode = true;
+        refreshPlaylistButtonUi();
+    }
+
+    if (!activatePlaylistProgram(reason)) {
+        m_playlist->setCurrentIndex(previousIndex);
+        if (!wasPlaylistMode) m_playlistMode = false;
+        refreshPlaylistUi();
+        return false;
+    }
+    return true;
+}
+
+void ObsDualMediaTestWindow::populatePlaylistJumpMenu(QMenu& menu, bool includeHeaderAndManage) {
+    if (!m_playlist || m_playlist->empty()) return;
+
+    if (includeHeaderAndManage) {
+        const QString headerText = m_playlistMode
+            ? localized("Đang phát (%1/%2) — Chọn để nhảy ngay", "Playing (%1/%2) — Click to Jump")
+                .arg(m_playlist->currentIndex() + 1).arg(m_playlist->size())
+            : localized("Danh sách (%1 mục) — Chọn để phát ngay", "Playlist (%1 item(s)) — Click to Play")
+                .arg(m_playlist->size());
+        QAction* headerAction = menu.addAction(headerText);
+        headerAction->setEnabled(false);
+        menu.addSeparator();
+    }
+
+    const QString activeTag = (m_layoutMode == LayoutMode::Triple)
+        ? QStringLiteral("  [MAIN]") : QStringLiteral("  [PGM]");
+    for (size_t index = 0; index < m_playlist->size(); ++index) {
+        const uint64_t sourceId = m_playlist->sourceIdAt(index);
+        const auto source = m_sourceCatalog ? m_sourceCatalog->find(sourceId) : std::nullopt;
+        QString name = source ? catalogSourceName(*source, m_language == UiLanguage::Vietnamese)
+                              : localized("Thiếu nguồn", "Missing source");
+        if (name.size() > 52) name = name.left(49) + QStringLiteral("...");
+        name.replace(QLatin1Char('&'), QStringLiteral("&&"));
+
+        const bool isCurrent = (index == m_playlist->currentIndex());
+        const bool isPlayingNow = m_playlistMode && isCurrent;
+        const QString prefix = isPlayingNow ? QStringLiteral("▶ ")
+                             : (isCurrent ? QStringLiteral("• ") : QStringLiteral("   "));
+        const QString suffix = isPlayingNow ? activeTag : QString();
+        QAction* itemAction = menu.addAction(
+            QStringLiteral("%1%2. %3%4").arg(prefix).arg(index + 1).arg(name).arg(suffix));
+        if (isPlayingNow) {
+            QFont font = itemAction->font();
+            font.setBold(true);
+            itemAction->setFont(font);
+        }
+        if (!source) {
+            itemAction->setEnabled(false);
+        } else {
+            connect(itemAction, &QAction::triggered, this, [this, index] {
+                jumpToPlaylistIndex(index, "Quick Jump");
+            });
+        }
+    }
+
+    if (includeHeaderAndManage) {
+        menu.addSeparator();
+        QAction* manageAction = menu.addAction(
+            localized("Quản lý danh sách phát (Ctrl+P)...", "Manage Playlist (Ctrl+P)..."));
+        connect(manageAction, &QAction::triggered, this, &ObsDualMediaTestWindow::showPlaylistManager);
+    }
+}
+
+void ObsDualMediaTestWindow::showPlaylistQuickJumpMenu() {
+    if (!m_playlistJumpButton || !m_playlist || m_playlist->empty()) return;
+    QMenu menu(this);
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu { background: #20272e; color: #eef3f6; border: 1px solid #52616e; menu-scrollable: 1; }"
+        "QMenu::item { padding: 7px 26px 7px 14px; }"
+        "QMenu::item:selected { background: #1f6b84; }"
+        "QMenu::item:disabled { color: #7f919e; }"));
+    populatePlaylistJumpMenu(menu, true);
+    menu.exec(m_playlistJumpButton->mapToGlobal(QPoint(0, m_playlistJumpButton->height())));
+}
+
 void ObsDualMediaTestWindow::updateSourceTypeFilterCounts() {
     if (!m_sourceTypeFilter || !m_sourceCatalog || m_sourceTypeFilter->count() < 7) return;
     int totalCount = 0;
@@ -5180,6 +5415,9 @@ void ObsDualMediaTestWindow::refreshCatalogUi() {
             },
             m_sourceCatalogList);
         tile->setFixedSize(itemSize);
+        tile->setObjectName(QStringLiteral("catalogTile"));
+        tile->setAttribute(Qt::WA_StyledBackground, true);
+        tile->setCursor(Qt::PointingHandCursor);
         const bool isSingleProgram = m_layoutMode == LayoutMode::Single &&
             source.id == m_programSourceId && m_program.backend && m_program.backend->isOpen();
         const bool isZoneLeft = m_layoutMode == LayoutMode::Triple &&
@@ -5190,16 +5428,23 @@ void ObsDualMediaTestWindow::refreshCatalogUi() {
             source.id == m_tripleZones[2].sourceId && m_tripleZones[2].activeBackend && m_tripleZones[2].activeBackend->isOpen();
         const bool isProgram = isSingleProgram || isZoneLeft || isZoneMain || isZoneRight;
         const bool isPreview = source.id == m_previewSourceId;
+        const bool isPurePreview = isPreview && !isProgram && !missingLocalFile && !ytHasError;
         const QString borderColor = (missingLocalFile || ytHasError) ? QStringLiteral("#d34a5d")
             : (isZoneMain ? QStringLiteral("#f5a623")
             : (isZoneRight ? QStringLiteral("#b55fe6")
             : (isZoneLeft ? QStringLiteral("#00c8e6")
             : (isProgram ? QStringLiteral("#8c4f5d")
-            : (isPreview ? QStringLiteral("#3f91aa")
+            : (isPreview ? QStringLiteral("#2ee86c")
             : ((ytDownloading || (isYouTube && !ytReady)) ? QStringLiteral("#c88a28") : QStringLiteral("#303944")))))));
-        const int borderWidth = (missingLocalFile || ytHasError || ytDownloading || isProgram || isPreview) ? 2 : 1;
-        tile->setStyleSheet(QStringLiteral("background: #1b2128; border: %1px solid %2;")
-            .arg(borderWidth).arg(borderColor));
+        const int borderWidth = isPurePreview ? 3
+            : ((missingLocalFile || ytHasError || ytDownloading || isProgram || isPreview) ? 2 : 1);
+        const QString tileBg = isPurePreview ? QStringLiteral("#123320") : QStringLiteral("#1b2128");
+        QString tileStyle = QStringLiteral("#catalogTile { background: %1; border: %2px solid %3; }")
+            .arg(tileBg).arg(borderWidth).arg(borderColor);
+        if (!missingLocalFile && !ytHasError && !isProgram && !isPreview && !ytDownloading && !(isYouTube && !ytReady)) {
+            tileStyle += QStringLiteral(" #catalogTile:hover { background: #222a33; border: 1px solid #6b8094; }");
+        }
+        tile->setStyleSheet(tileStyle);
         auto* tileLayout = new QVBoxLayout(tile);
         tileLayout->setContentsMargins(4, 4, 4, 4);
         tileLayout->setSpacing(0);
@@ -5246,17 +5491,18 @@ void ObsDualMediaTestWindow::refreshCatalogUi() {
         } else {
             zoneTag = catalogSourceBadge(source, vietnamese);
         }
-        auto* title = new QLabel(QStringLiteral("#%1  [%2]%3 %4")
+        auto* title = new QLabel(QStringLiteral("#%1  [%2] %3")
             .arg(displaySlot)
             .arg(missingLocalFile ? localized("THIẾU FILE", "MISSING") : zoneTag)
-            .arg(isPreview && !isProgram ? QStringLiteral(" PVW") : QString{})
             .arg(sourceName), tile);
         m_catalogTitleLabels[source.id] = title;
         title->setFixedHeight(19);
         title->setWordWrap(false);
         title->setAttribute(Qt::WA_TransparentForMouseEvents);
         QString titleBg = QStringLiteral("rgba(10, 14, 18, 205)");
-        if (!isProgram && !missingLocalFile && !ytHasError) {
+        if (isPurePreview) {
+            titleBg = QStringLiteral("rgba(15, 74, 40, 232)");
+        } else if (!isProgram && !missingLocalFile && !ytHasError) {
             switch (source.type) {
             case ObsCatalogSourceType::VideoFile: titleBg = QStringLiteral("rgba(18, 46, 62, 220)"); break;
             case ObsCatalogSourceType::AudioFile: titleBg = QStringLiteral("rgba(17, 52, 34, 220)"); break;
@@ -5266,11 +5512,32 @@ void ObsDualMediaTestWindow::refreshCatalogUi() {
             case ObsCatalogSourceType::ColorBlank: titleBg = QStringLiteral("rgba(22, 26, 30, 210)"); break;
             }
         }
-        title->setStyleSheet(QStringLiteral(
-            "color: #f0f5f8; background: %1; font-size: 10px; border: 0; padding: 0 4px;").arg(titleBg));
+        title->setStyleSheet(isPurePreview
+            ? QStringLiteral(
+                "color: #ebfff2; background: %1; font-size: 10px; font-weight: bold;"
+                "border: 0; border-bottom: 1px solid #2ee86c; padding: 0 4px;").arg(titleBg)
+            : QStringLiteral(
+                "color: #f0f5f8; background: %1; font-size: 10px; border: 0; padding: 0 4px;").arg(titleBg));
         title->setText(title->fontMetrics().elidedText(title->text(), Qt::ElideRight, m_catalogThumbnailWidth));
-        title->setGeometry(4, 4, m_catalogThumbnailWidth, 19);
+        title->setGeometry(7, 4, m_catalogThumbnailWidth, 19);
         title->raise();
+        if (isPreview) {
+            if (isProgram) {
+                auto* pvwStrip = new QWidget(tile);
+                pvwStrip->setAttribute(Qt::WA_TransparentForMouseEvents);
+                pvwStrip->setStyleSheet(QStringLiteral("background: #2ee86c; border: 0;"));
+                pvwStrip->setGeometry(3, itemSize.height() - 5, itemSize.width() - 6, 3);
+                pvwStrip->raise();
+            }
+            auto* pvwBadge = new QLabel(QStringLiteral("▶ PVW"), tile);
+            pvwBadge->setAttribute(Qt::WA_TransparentForMouseEvents);
+            pvwBadge->setStyleSheet(QStringLiteral(
+                "color: #04190c; background: #2ee86c; border: 1px solid #a8ffca;"
+                "border-radius: 3px; font-size: 9px; font-weight: bold; padding: 1px 5px;"));
+            pvwBadge->adjustSize();
+            pvwBadge->move(9, itemSize.height() - pvwBadge->height() - 7);
+            pvwBadge->raise();
+        }
         if (!source.systemSource) {
             auto* removeButton = new QToolButton(tile);
             removeButton->setFixedSize(16, 16);
@@ -5398,6 +5665,21 @@ void ObsDualMediaTestWindow::refreshPlaylistButtonUi() {
         m_playlistNextButton->setToolTip(m_layoutMode == LayoutMode::Triple
             ? localized("Mục Playlist tiếp theo (màn MAIN)", "Next Playlist item (MAIN)")
             : localized("Mục Playlist tiếp theo (PGM)", "Next Playlist item (PGM)"));
+    }
+    if (m_playlistJumpButton) {
+        const bool canJump = hasPlaylist && !(m_layoutMode == LayoutMode::Single && m_fadeActive);
+        m_playlistJumpButton->setEnabled(canJump);
+        if (!hasPlaylist) {
+            m_playlistJumpButton->setToolTip(localized("Danh sách phát đang trống", "Playlist is empty"));
+        } else if (m_playlistMode) {
+            m_playlistJumpButton->setToolTip(
+                localized("Chọn nhanh mục cần phát (%1/%2 đang chạy)", "Quick jump to playlist item (playing %1/%2)")
+                    .arg(m_playlist->currentIndex() + 1).arg(m_playlist->size()));
+        } else {
+            m_playlistJumpButton->setToolTip(
+                localized("Chọn nhanh mục để phát ngay trong danh sách (%1 mục)", "Quick pick playlist item to play (%1 item(s))")
+                    .arg(m_playlist->size()));
+        }
     }
 
     const bool narrow = width() < 760;
@@ -6746,6 +7028,7 @@ void ObsDualMediaTestWindow::setLayoutMode(LayoutMode mode) {
     if (m_openPlaylistButton) m_openPlaylistButton->setVisible(true);
     if (m_playlistPreviousButton) m_playlistPreviousButton->setVisible(true);
     if (m_playlistNextButton) m_playlistNextButton->setVisible(true);
+    if (m_playlistJumpButton) m_playlistJumpButton->setVisible(true);
     refreshPlaylistButtonUi();
     if (m_programViewLabel) m_programViewLabel->setVisible(mode == LayoutMode::Single);
     if (m_programRenderMode) m_programRenderMode->setVisible(mode == LayoutMode::Single);

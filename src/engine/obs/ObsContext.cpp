@@ -79,6 +79,11 @@ bool ObsContext::initialize() {
 }
 
 bool ObsContext::initializeVideo() {
+    // Configure OBS Studio's standard SDR white (300 nits) and HDR nominal peak (1000 nits)
+    // levels before video reset. Without this, libobs leaves both levels at 0.0f, causing
+    // HLG (arib-std-b67, e.g. iPhone HDR) and PQ (HDR10) shaders to evaluate 0/0 (NaN) -> black frames.
+    obs_set_video_levels(300.0f, 1000.0f);
+
     obs_video_info videoInfo{};
     videoInfo.graphics_module = "libobs-d3d11";
     videoInfo.fps_num = m_videoFrameRate.numerator;
@@ -90,7 +95,7 @@ bool ObsContext::initializeVideo() {
     videoInfo.output_format = VIDEO_FORMAT_NV12;
     videoInfo.colorspace = VIDEO_CS_DEFAULT;
     videoInfo.range = VIDEO_RANGE_DEFAULT;
-    videoInfo.scale_type = OBS_SCALE_BICUBIC;
+    videoInfo.scale_type = OBS_SCALE_BILINEAR;
     videoInfo.adapter = 0;
     videoInfo.gpu_conversion = true;
 

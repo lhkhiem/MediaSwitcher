@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $ytDlpUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
 # Prefer FFmpeg 7.1 LTS (NVENC API 12.2, Nvidia driver >= 550) over git master
 # so h264_nvenc works out-of-the-box on production event GPUs without bleeding-edge drivers.
-$ffmpegZipUrl = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-n7.1-latest-win64-gpl-7.1.zip'
+$ffmpegZipUrl = 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
 $denoZipUrl = 'https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip'
 $pyEmbedUrl = 'https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip'
 $getPipUrl = 'https://bootstrap.pypa.io/get-pip.py'
@@ -29,7 +29,7 @@ if ($Force -or -not (Test-Path -LiteralPath $ytDlpDest -PathType Leaf)) {
 # 2. ffmpeg.exe
 $ffmpegDest = Join-Path $ToolsRoot 'ffmpeg.exe'
 if ($Force -or -not (Test-Path -LiteralPath $ffmpegDest -PathType Leaf)) {
-    $zipPath = Join-Path $WorkRoot 'ffmpeg-master-latest-win64-gpl.zip'
+    $zipPath = Join-Path $WorkRoot 'ffmpeg-7.1.1-full_build.zip'
     $extractPath = Join-Path $WorkRoot 'ffmpeg-extract'
     if ($Force -or -not (Test-Path -LiteralPath $zipPath -PathType Leaf)) {
         Write-Output "Downloading FFmpeg archive -> $zipPath"

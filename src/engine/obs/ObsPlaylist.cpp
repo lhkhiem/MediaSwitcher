@@ -59,3 +59,9 @@ bool ObsPlaylist::previous() {
     m_currentIndex = m_items.size() - 1;
     return true;
 }
+
+bool ObsPlaylist::setCurrentIndex(size_t index) {
+    if (index >= m_items.size()) return false;
+    m_currentIndex = index;
+    return true;
+}

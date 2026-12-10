@@ -21,6 +21,7 @@ class QComboBox;
 class QCheckBox;
 class QListWidget;
 class QDialog;
+class QMenu;
 class QPushButton;
 class QSlider;
 class QStackedLayout;
@@ -241,6 +242,9 @@ private:
     void stopPlaylist();
     bool activatePlaylistProgram(const char* reason);
     bool navigatePlaylist(bool forward, const char* reason);
+    bool jumpToPlaylistIndex(size_t index, const char* reason);
+    void populatePlaylistJumpMenu(QMenu& menu, bool includeHeaderAndManage);
+    void showPlaylistQuickJumpMenu();
     void refreshCatalogUi();
     void updateSourceTypeFilterCounts();
     void setCatalogThumbnailSize(int width);
@@ -326,6 +330,7 @@ private:
     QComboBox* m_languageSelector{nullptr};
     QPushButton* m_playlistPreviousButton{nullptr};
     QPushButton* m_playlistNextButton{nullptr};
+    QPushButton* m_playlistJumpButton{nullptr};
     QComboBox* m_fadeDuration{nullptr};
     QCheckBox* m_playlistLoop{nullptr};
     QCheckBox* m_autoNext{nullptr};

@@ -36,7 +36,7 @@ QString buildCacheKey(const std::filesystem::path& sourcePath) {
     const QString canonical = info.canonicalFilePath().isEmpty()
         ? info.absoluteFilePath()
         : info.canonicalFilePath();
-    const QString signature = QStringLiteral("%1|%2|%3|fullhd_v1")
+    const QString signature = QStringLiteral("%1|%2|%3|fullhd_v2")
         .arg(canonical.toLower())
         .arg(info.size())
         .arg(info.lastModified().toSecsSinceEpoch());
@@ -44,7 +44,7 @@ QString buildCacheKey(const std::filesystem::path& sourcePath) {
         QCryptographicHash::hash(signature.toUtf8(), QCryptographicHash::Sha1).toHex());
 }
 
-bool isHeavyOrTenBitFormat(const QString& codec, const QString& pixFmt) {
+bool isSoftwareOnlyOrHeavyFormat(const QString& codec, const QString& pixFmt) {
     const QString c = codec.toLower();
     const QString p = pixFmt.toLower();
     if (c == QStringLiteral("prores") ||
@@ -56,12 +56,20 @@ bool isHeavyOrTenBitFormat(const QString& codec, const QString& pixFmt) {
         c == QStringLiteral("v210")) {
         return true;
     }
-    return p.contains(QStringLiteral("10le")) ||
-        p.contains(QStringLiteral("10be")) ||
-        p.contains(QStringLiteral("12le")) ||
-        p.contains(QStringLiteral("p010")) ||
+    // 4:2:2 / 4:4:4 / 12-bit subsampling lacks universal NVDEC hardware decoding.
+    if (p.contains(QStringLiteral("12le")) ||
+        p.contains(QStringLiteral("12be")) ||
         p.contains(QStringLiteral("yuv422")) ||
-        p.contains(QStringLiteral("yuv444"));
+        p.contains(QStringLiteral("yuv444"))) {
+        return true;
+    }
+    // H.264 High-10 has no GPU hardware decoder on NVIDIA/Intel/AMD, whereas
+    // <=1080p HEVC/AV1/VP9 10-bit 4:2:0 (e.g. iPhone HLG/HDR) is hardware-decoded
+    // directly by D3D11VA + GPU tonemapped in 0 ms without needing re-encoding.
+    const bool isTenBit = p.contains(QStringLiteral("10le")) ||
+        p.contains(QStringLiteral("10be")) ||
+        p.contains(QStringLiteral("p010"));
+    return isTenBit && c == QStringLiteral("h264");
 }
 
 bool isMp4StreamCopyAudioSafe(const QString& audioCodec) {
@@ -594,7 +602,9 @@ void ObsMediaOptimizerService::startVideoTranscode(TranscodeBackend backend) {
              << QStringLiteral("-preset") << QStringLiteral("p1")
              << QStringLiteral("-tune") << QStringLiteral("hq")
              << QStringLiteral("-rc") << QStringLiteral("vbr")
-             << QStringLiteral("-cq") << QStringLiteral("22");
+             << QStringLiteral("-cq") << QStringLiteral("23")
+             << QStringLiteral("-bf") << QStringLiteral("0")
+             << QStringLiteral("-g") << QStringLiteral("60");
         break;
 
     case TranscodeBackend::NvencAuto:
@@ -613,7 +623,9 @@ void ObsMediaOptimizerService::startVideoTranscode(TranscodeBackend backend) {
              << QStringLiteral("-preset") << QStringLiteral("p1")
              << QStringLiteral("-tune") << QStringLiteral("hq")
              << QStringLiteral("-rc") << QStringLiteral("vbr")
-             << QStringLiteral("-cq") << QStringLiteral("22");
+             << QStringLiteral("-cq") << QStringLiteral("23")
+             << QStringLiteral("-bf") << QStringLiteral("0")
+             << QStringLiteral("-g") << QStringLiteral("60");
         break;
 
     case TranscodeBackend::QsvZeroCopy:
@@ -630,7 +642,9 @@ void ObsMediaOptimizerService::startVideoTranscode(TranscodeBackend backend) {
         }
         args << QStringLiteral("-c:v") << QStringLiteral("h264_qsv")
              << QStringLiteral("-preset") << QStringLiteral("veryfast")
-             << QStringLiteral("-global_quality") << QStringLiteral("22")
+             << QStringLiteral("-global_quality") << QStringLiteral("23")
+             << QStringLiteral("-bf") << QStringLiteral("0")
+             << QStringLiteral("-g") << QStringLiteral("60")
              << QStringLiteral("-async_depth") << QStringLiteral("4");
         break;
 
@@ -648,7 +662,9 @@ void ObsMediaOptimizerService::startVideoTranscode(TranscodeBackend backend) {
         }
         args << QStringLiteral("-c:v") << QStringLiteral("h264_qsv")
              << QStringLiteral("-preset") << QStringLiteral("veryfast")
-             << QStringLiteral("-global_quality") << QStringLiteral("22")
+             << QStringLiteral("-global_quality") << QStringLiteral("23")
+             << QStringLiteral("-bf") << QStringLiteral("0")
+             << QStringLiteral("-g") << QStringLiteral("60")
              << QStringLiteral("-async_depth") << QStringLiteral("4");
         break;
 
@@ -793,7 +809,7 @@ void ObsMediaOptimizerService::handleProcessFinished(int exitCode) {
         const QSize targetSize = computeFullHdTargetSize(effW, effH, kMaxLongSide, kMaxShortSide);
         const bool resolutionExceeded = targetSize.width() < effW || targetSize.height() < effH;
         const bool fpsExceeded = info.fps > 61.0;
-        const bool heavyCodec = isHeavyOrTenBitFormat(info.codec, info.pixFmt);
+        const bool heavyCodec = isSoftwareOnlyOrHeavyFormat(info.codec, info.pixFmt);
 
         if (!resolutionExceeded && !fpsExceeded && !heavyCodec) {
             LOG_INFO("OBS optimizer: video #{} ({}x{} {}@{}fps) already optimal for FullHD; skipped.",

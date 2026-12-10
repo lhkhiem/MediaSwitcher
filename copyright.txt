@@ -1,10 +1,10 @@
 THÔNG TIN BẢN QUYỀN
 Tên ứng dụng: MediaSwitcher Studio
-Phiên bản: 1.5.0
+Phiên bản: 1.7.0
 Tác giả: Lê Khiêm
 
 MÔ TẢ
-Phần mềm trình chiếu hình ảnh, video, RTSP camera.
+Phần mềm trình chiếu hình ảnh, video, RTSP camera và YouTube chuyên nghiệp.
 
 GIẤY PHÉP
 Commercial / Proprietary License

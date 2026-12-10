@@ -18,6 +18,7 @@ public:
     uint64_t sourceIdAt(size_t index) const;
     bool advance();
     bool previous();
+    bool setCurrentIndex(size_t index);
 
     void setLoop(bool enabled) { m_loop = enabled; }
     bool isLooping() const { return m_loop; }
